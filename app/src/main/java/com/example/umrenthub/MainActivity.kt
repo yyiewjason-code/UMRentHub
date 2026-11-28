@@ -1,0 +1,1152 @@
+package com.example.umrenthub
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.*
+
+// Brand Color Palette matching Tailwind Indigo / Emerald / Slate
+val Indigo600 = Color(0xFF4F46E5)
+val Indigo700 = Color(0xFF4338CA)
+val Indigo900 = Color(0xFF312E81)
+val Indigo50 = Color(0xFFEEF2FF)
+val Emerald500 = Color(0xFF10B981)
+val Emerald700 = Color(0xFF047857)
+val Emerald50 = Color(0xFFECFDF5)
+val Slate50 = Color(0xFFF8FAFC)
+val Slate100 = Color(0xFFF1F5F9)
+val Slate200 = Color(0xFFE2E8F0)
+val Slate500 = Color(0xFF64748B)
+val Slate800 = Color(0xFF1E293B)
+val Slate900 = Color(0xFF0F172A)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(
+                colorScheme = lightColorScheme(
+                    primary = Indigo600,
+                    background = Slate50,
+                    surface = Color.White
+                )
+            ) {
+                UMRentHubApp()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UMRentHubApp() {
+    val currentUser = MockData.currentUser
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
+    // Navigation & Data States
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Browse, 1 = Requests, 2 = Bookings
+    var items by remember { mutableStateOf(MockData.initialItems) }
+    var requests by remember { mutableStateOf(MockData.initialRequests) }
+    var bookings by remember { mutableStateOf(listOf<Booking>()) }
+
+    // Filter States
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var filterFacultyOnly by remember { mutableStateOf(false) }
+
+    // Modal States
+    var selectedItemForBooking by remember { mutableStateOf<RentalItem?>(null) }
+    var isLendModalOpen by remember { mutableStateOf(false) }
+    var isRequestModalOpen by remember { mutableStateOf(false) }
+    var showBookingSuccessDialog by remember { mutableStateOf(false) }
+    var isProfileMenuOpen by remember { mutableStateOf(false) }
+
+    // Filtered List
+    val filteredItems = remember(items, searchQuery, selectedCategory, filterFacultyOnly) {
+        items.filter { item ->
+            val matchesSearch = item.title.contains(searchQuery, ignoreCase = true) ||
+                    item.category.contains(searchQuery, ignoreCase = true)
+            val matchesCategory = selectedCategory == "All" || item.category == selectedCategory
+            val matchesFaculty = !filterFacultyOnly || item.faculty == currentUser.department
+            matchesSearch && matchesCategory && matchesFaculty
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = Slate50,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White),
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Indigo600),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Layers,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "UM RentHub",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 17.sp,
+                                    color = Slate900
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Surface(
+                                    color = Indigo50,
+                                    shape = CircleShape
+                                ) {
+                                    Text(
+                                        "VERIFIED",
+                                        color = Indigo600,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                "Campus Peer-to-Peer Rental",
+                                fontSize = 11.sp,
+                                color = Slate500
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    Button(
+                        onClick = { isLendModalOpen = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = Indigo600),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Lend", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box {
+                        AsyncImage(
+                            model = currentUser.avatar,
+                            contentDescription = currentUser.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .border(1.5.dp, Emerald500, CircleShape)
+                                .clickable { isProfileMenuOpen = true }
+                        )
+
+                        DropdownMenu(
+                            expanded = isProfileMenuOpen,
+                            onDismissRequest = { isProfileMenuOpen = false },
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = Color.White,
+                            modifier = Modifier.width(270.dp)
+                        ) {
+                            // Top Profile Header Card (Google-style)
+                            Surface(
+                                color = Slate50,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(16.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = currentUser.avatar,
+                                        contentDescription = currentUser.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .border(2.dp, Indigo600, CircleShape)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = currentUser.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        color = Slate900
+                                    )
+                                    Text(
+                                        text = currentUser.email,
+                                        fontSize = 12.sp,
+                                        color = Slate500
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Surface(
+                                        color = Emerald50,
+                                        shape = CircleShape
+                                    ) {
+                                        Text(
+                                            text = "${currentUser.matric} • ${currentUser.department}",
+                                            color = Emerald700,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+
+                            // Menu Items
+                            DropdownMenuItem(
+                                text = { Text("My Listed Items", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Inventory2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    isProfileMenuOpen = false
+                                    activeTab = 0
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("Showing items listed by ${currentUser.name}")
+                                    }
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text("Profile & Campus Settings", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.ManageAccounts, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    isProfileMenuOpen = false
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("Siswa verification active (${currentUser.email})")
+                                    }
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text("Siswa Sync is on", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Sync, contentDescription = null, tint = Emerald500, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    isProfileMenuOpen = false
+                                }
+                            )
+
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = Slate200)
+
+                            DropdownMenuItem(
+                                text = { Text("Switch Student Account", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.PersonAddAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    isProfileMenuOpen = false
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("UM Single Sign-On (@siswa.um.edu.my)")
+                                    }
+                                }
+                            )
+
+                            DropdownMenuItem(
+                                text = { Text("Sign Out", fontSize = 13.sp, color = Color(0xFFDC2626)) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Logout, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    isProfileMenuOpen = false
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("Signed out of demo session")
+                                    }
+                                }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                }
+            )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Color.White, tonalElevation = 8.dp) {
+                NavigationBarItem(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    icon = { Icon(Icons.Outlined.Storefront, contentDescription = "Marketplace") },
+                    label = { Text("Marketplace (${items.size})", fontSize = 11.sp) }
+                )
+                NavigationBarItem(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    icon = {
+                        BadgedBox(badge = {
+                            Badge(containerColor = Color(0xFFEF4444)) {
+                                Text("${requests.size}", color = Color.White)
+                            }
+                        }) {
+                            Icon(Icons.Outlined.Campaign, contentDescription = "Requests")
+                        }
+                    },
+                    label = { Text("Wanted", fontSize = 11.sp) }
+                )
+                NavigationBarItem(
+                    selected = activeTab == 2,
+                    onClick = { activeTab = 2 },
+                    icon = { Icon(Icons.Outlined.Schedule, contentDescription = "Bookings") },
+                    label = { Text("Bookings (${bookings.size})", fontSize = 11.sp) }
+                )
+            }
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(vertical = 16.dp)
+        ) {
+            // Hero Banner
+            item {
+                HeroBanner(
+                    onLendClick = { isLendModalOpen = true },
+                    onShoutoutClick = { isRequestModalOpen = true }
+                )
+            }
+
+            when (activeTab) {
+                // TAB 0: MARKETPLACE FEED
+                0 -> {
+                    item {
+                        SearchAndFilterSection(
+                            searchQuery = searchQuery,
+                            onSearchChange = { searchQuery = it },
+                            filterFacultyOnly = filterFacultyOnly,
+                            onFacultyFilterChange = { filterFacultyOnly = it },
+                            selectedCategory = selectedCategory,
+                            onCategorySelect = { selectedCategory = it }
+                        )
+                    }
+
+                    if (filteredItems.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No items match your search.",
+                                subtitle = "Post a shoutout on the Wanted tab to ask peers!"
+                            )
+                        }
+                    } else {
+                        items(filteredItems, key = { it.id }) { rentalItem ->
+                            MarketplaceItemCard(
+                                item = rentalItem,
+                                onRentClick = { selectedItemForBooking = rentalItem }
+                            )
+                        }
+                    }
+                }
+
+                // TAB 1: CAMPUS REQUEST FEED
+                1 -> {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                            shape = RoundedCornerShape(16.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Slate200)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Urgent Borrow Requests",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = Slate900
+                                    )
+                                    Text(
+                                        "Broadcast what you need to UM peers.",
+                                        fontSize = 12.sp,
+                                        color = Slate500
+                                    )
+                                }
+                                Button(
+                                    onClick = { isRequestModalOpen = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Indigo600)
+                                ) {
+                                    Text("+ Post", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    items(requests, key = { it.id }) { req ->
+                        val isMyFaculty = req.faculty == currentUser.department
+                        RequestCard(
+                            request = req,
+                            isSameFaculty = isMyFaculty,
+                            onOfferClick = {
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        "Siswa Webmail relay opened for ${req.requester}!"
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // TAB 2: MY BOOKINGS
+                2 -> {
+                    item {
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            Text(
+                                "Your Active & Past Bookings",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = Slate900
+                            )
+                            Text(
+                                "Track campus handoffs and refundable deposit statuses.",
+                                fontSize = 12.sp,
+                                color = Slate500
+                            )
+                        }
+                    }
+
+                    if (bookings.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No active bookings yet.",
+                                subtitle = "Browse the marketplace and rent an item to see it here."
+                            )
+                        }
+                    } else {
+                        items(bookings, key = { it.id }) { booking ->
+                            BookingCard(booking = booking)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // DIALOG 1: CONFIRM RENTAL REQUEST
+    selectedItemForBooking?.let { item ->
+        BookingDialog(
+            item = item,
+            onDismiss = { selectedItemForBooking = null },
+            onConfirm = { days, pickup ->
+                val dateStr = SimpleDateFormat("d MMM", Locale.getDefault()).format(Date())
+                val newBooking = Booking(
+                    id = System.currentTimeMillis(),
+                    item = item,
+                    days = days,
+                    totalCost = item.ratePerDay * days,
+                    deposit = item.deposit,
+                    pickupSpot = pickup
+                    ,
+                    date = dateStr
+                )
+                bookings = listOf(newBooking) + bookings
+                selectedItemForBooking = null
+                showBookingSuccessDialog = true
+            }
+        )
+    }
+
+    // DIALOG 2: LEND AN ITEM
+    if (isLendModalOpen) {
+        LendItemDialog(
+            onDismiss = { isLendModalOpen = false },
+            onPublish = { title, category, rate, deposit, pickup ->
+                val newItem = RentalItem(
+                    id = System.currentTimeMillis(),
+                    title = title,
+                    category = category,
+                    ratePerDay = rate,
+                    deposit = deposit,
+                    faculty = currentUser.department,
+                    owner = OwnerInfo(currentUser.name, currentUser.matric, 5.0, 1),
+                    image = "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=600&q=80",
+                    pickupSpots = listOf(pickup.ifBlank { "FSKTM Foyer" }, "KK12 Dataran")
+                )
+                items = listOf(newItem) + items
+                isLendModalOpen = false
+                activeTab = 0
+            }
+        )
+    }
+
+    // DIALOG 3: POST SHOUTOUT REQUEST
+    if (isRequestModalOpen) {
+        PostRequestDialog(
+            onDismiss = { isRequestModalOpen = false },
+            onBroadcast = { title, timeframe, bounty ->
+                val newReq = BorrowRequest(
+                    id = System.currentTimeMillis(),
+                    title = title,
+                    faculty = currentUser.department,
+                    requester = currentUser.name,
+                    timeframe = timeframe.ifBlank { "As soon as possible" },
+                    bounty = if (bounty.isNotBlank()) "RM $bounty" else "Negotiable",
+                    postedAgo = "Just now"
+                )
+                requests = listOf(newReq) + requests
+                isRequestModalOpen = false
+                activeTab = 1
+            }
+        )
+    }
+
+    // DIALOG 4: BOOKING SUCCESS
+    if (showBookingSuccessDialog) {
+        AlertDialog(
+            onDismissRequest = { showBookingSuccessDialog = false },
+            icon = {
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = Emerald500,
+                    modifier = Modifier.size(44.dp)
+                )
+            },
+            title = { Text("Request Sent to Lender!", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Your rental request was added to My Bookings. A notification was dispatched to their Siswa email for campus handoff.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBookingSuccessDialog = false
+                        activeTab = 2
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Indigo600)
+                ) {
+                    Text("View My Bookings")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun HeroBanner(onLendClick: () -> Unit, onShoutoutClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(Indigo700, Color(0xFF1E40AF), Indigo900)
+                )
+            )
+            .padding(20.dp)
+    ) {
+        Column {
+            Surface(
+                color = Color.White.copy(alpha = 0.15f),
+                shape = CircleShape
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.VerifiedUser,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Exclusive to UM Students & Staff",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Borrow gear for assignments, vivas & events without buying new.",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
+                lineHeight = 24.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Rent blazers, calculators & cameras directly from peers in your faculty. Zero shipping.",
+                color = Color.White.copy(alpha = 0.85f),
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onLendClick,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Indigo900
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text("+ Lend Unused Stuff", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onShoutoutClick,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text("Post Shoutout", color = Color.White, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SearchAndFilterSection(
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    filterFacultyOnly: Boolean,
+    onFacultyFilterChange: (Boolean) -> Unit,
+    selectedCategory: String,
+    onCategorySelect: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = { Text("Search blazers, FX-570, adapters...", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White, RoundedCornerShape(14.dp))
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White)
+                .border(1.dp, Slate200, RoundedCornerShape(12.dp))
+                .clickable { onFacultyFilterChange(!filterFacultyOnly) }
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            Checkbox(
+                checked = filterFacultyOnly,
+                onCheckedChange = onFacultyFilterChange
+            )
+            Text(
+                "Show only my Faculty (FSKTM)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = Slate800
+            )
+        }
+
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MockData.categories.forEach { category ->
+                val isSelected = selectedCategory == category
+                FilterChip(
+                    selected = isSelected,
+                    onClick = { onCategorySelect(category) },
+                    label = { Text(category, fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = Indigo600,
+                        selectedLabelColor = Color.White
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MarketplaceItemCard(item: RentalItem, onRentClick: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Slate200)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(170.dp)
+                    .background(Slate100)
+            ) {
+                AsyncImage(
+                    model = item.image,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    color = Slate900.copy(alpha = 0.8f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        "Deposit: RM ${item.deposit}",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                if (item.available) {
+                    Surface(
+                        color = Emerald500,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            "Available",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    item.category.uppercase(),
+                    color = Indigo600,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    item.title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = Slate900,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Outlined.Business,
+                        contentDescription = null,
+                        tint = Slate500,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(item.faculty, fontSize = 12.sp, color = Slate500)
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = Slate100)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            "RM ${item.ratePerDay}",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp,
+                            color = Indigo600
+                        )
+                        Text(" /day", fontSize = 12.sp, color = Slate500)
+                    }
+                    Button(
+                        onClick = onRentClick,
+                        colors = ButtonDefaults.buttonColors(containerColor = Indigo600),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text("Rent Now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RequestCard(
+    request: BorrowRequest,
+    isSameFaculty: Boolean,
+    onOfferClick: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSameFaculty) Indigo50.copy(alpha = 0.4f) else Color.White
+        ),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (isSameFaculty) Indigo600.copy(alpha = 0.3f) else Slate200
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(request.requester, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Slate900)
+                Text(" • ${request.postedAgo}", fontSize = 11.sp, color = Slate500)
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    color = if (isSameFaculty) Indigo50 else Slate100,
+                    shape = CircleShape
+                ) {
+                    Text(
+                        if (isSameFaculty) "Same Faculty (${request.faculty})" else request.faculty,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSameFaculty) Indigo700 else Slate500,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(request.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Slate800)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("🕒 ${request.timeframe}", fontSize = 12.sp, color = Slate500)
+                Text(
+                    "💵 ${request.bounty}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Emerald700
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onOfferClick,
+                colors = ButtonDefaults.buttonColors(containerColor = Slate900),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("I Can Lend This", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun BookingCard(booking: Booking) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Slate200)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = booking.item.image,
+                contentDescription = booking.item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(booking.item.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Slate900)
+                Text(
+                    "📍 ${booking.pickupSpot} • ${booking.days} day(s) (${booking.date})",
+                    fontSize = 12.sp,
+                    color = Slate500
+                )
+                Text(
+                    "Rental: RM ${booking.totalCost} (+ RM ${booking.deposit} deposit)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Indigo600
+                )
+                Spacer(Modifier.height(6.dp))
+                Surface(color = Color(0xFFFFFBEB), shape = CircleShape) {
+                    Text(
+                        booking.status,
+                        color = Color(0xFFB45309),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyStateCard(title: String, subtitle: String) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Slate200),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Slate800)
+            Spacer(Modifier.height(4.dp))
+            Text(subtitle, fontSize = 12.sp, color = Slate500)
+        }
+    }
+}
+
+@Composable
+fun BookingDialog(
+    item: RentalItem,
+    onDismiss: () -> Unit,
+    onConfirm: (days: Int, pickupSpot: String) -> Unit
+) {
+    var daysText by remember { mutableStateOf("1") }
+    var selectedSpot by remember { mutableStateOf(item.pickupSpots.first()) }
+    val days = (daysText.toIntOrNull() ?: 1).coerceIn(1, 14)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Confirm Rental Request", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Indigo600)
+                Text("Select Campus Pickup Spot:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                item.pickupSpots.forEach { spot ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedSpot = spot }
+                    ) {
+                        RadioButton(selected = selectedSpot == spot, onClick = { selectedSpot = spot })
+                        Text(spot, fontSize = 13.sp)
+                    }
+                }
+                OutlinedTextField(
+                    value = daysText,
+                    onValueChange = { daysText = it },
+                    label = { Text("Duration (1-14 Days)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Surface(color = Indigo50, shape = RoundedCornerShape(10.dp)) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text("Rental fee: RM ${item.ratePerDay * days}", fontSize = 12.sp)
+                        Text("Refundable deposit: RM ${item.deposit}", fontSize = 12.sp)
+                        Text(
+                            "Total due at handoff: RM ${item.ratePerDay * days + item.deposit}",
+                            fontWeight = FontWeight.Bold,
+                            color = Indigo700,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(days, selectedSpot) },
+                colors = ButtonDefaults.buttonColors(containerColor = Indigo600)
+            ) {
+                Text("Send Request")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun LendItemDialog(
+    onDismiss: () -> Unit,
+    onPublish: (title: String, category: String, rate: Int, deposit: Int, pickup: String) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("Academic & Stationery") }
+    var rateText by remember { mutableStateOf("") }
+    var depositText by remember { mutableStateOf("") }
+    var pickup by remember { mutableStateOf("FSKTM Foyer") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("List an Item for Rent", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Item Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Category") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = rateText,
+                        onValueChange = { rateText = it },
+                        label = { Text("RM / day") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = depositText,
+                        onValueChange = { depositText = it },
+                        label = { Text("Deposit (RM)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = pickup,
+                    onValueChange = { pickup = it },
+                    label = { Text("Campus Handoff Spot") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val rate = rateText.toIntOrNull() ?: 0
+                    val deposit = depositText.toIntOrNull() ?: 0
+                    if (title.isNotBlank() && rate > 0) {
+                        onPublish(title.trim(), category, rate, deposit, pickup)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Indigo600)
+            ) {
+                Text("Publish Listing")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun PostRequestDialog(
+    onDismiss: () -> Unit,
+    onBroadcast: (title: String, timeframe: String, bounty: String) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var timeframe by remember { mutableStateOf("") }
+    var bounty by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Post a Campus Shoutout", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("What item do you need?") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = timeframe,
+                    onValueChange = { timeframe = it },
+                    label = { Text("Timeframe (e.g. Tomorrow 2 PM)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = bounty,
+                    onValueChange = { bounty = it },
+                    label = { Text("Offered Budget (RM, Optional)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank()) {
+                        onBroadcast(title.trim(), timeframe, bounty)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Indigo600)
+            ) {
+                Text("Broadcast Request")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

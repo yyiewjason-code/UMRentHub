@@ -1,0 +1,171 @@
+package com.example.umrenthub
+
+data class UserProfile(
+    val name: String,
+    val matric: String,
+    val faculty: String,
+    val department: String,
+    val email: String,
+    val avatar: String
+)
+
+data class OwnerInfo(
+    val name: String,
+    val matric: String,
+    val rating: Double,
+    val reviews: Int
+)
+
+data class RentalItem(
+    val id: Long,
+    val title: String,
+    val category: String,
+    val ratePerDay: Int,
+    val deposit: Int,
+    val faculty: String,
+    val owner: OwnerInfo,
+    val image: String,
+    val available: Boolean = true,
+    val pickupSpots: List<String>
+)
+
+data class BorrowRequest(
+    val id: Long,
+    val title: String,
+    val faculty: String,
+    val requester: String,
+    val timeframe: String,
+    val bounty: String,
+    val status: String = "Open",
+    val postedAgo: String
+)
+
+data class Booking(
+    val id: Long,
+    val item: RentalItem,
+    val days: Int,
+    val totalCost: Int,
+    val deposit: Int,
+    val pickupSpot: String,
+    val status: String = "Pending Confirmation",
+    val date: String
+)
+
+object MockData {
+    val currentUser = UserProfile(
+        name = "Jason Yiew",
+        matric = "U2108743",
+        faculty = "Faculty",
+        department = "FSKTM",
+        email = "u2108743@siswa.um.edu.my",
+        avatar = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80"
+    )
+
+    val categories = listOf(
+        "All",
+        "Academic & Stationery",
+        "Formal & Attire",
+        "Tech & Gadgets",
+        "Media & Creative",
+        "Event & Outdoors"
+    )
+
+    val initialItems = listOf(
+        RentalItem(
+            id = 1,
+            title = "Formal Black Blazer (Men Slim Fit - Size L)",
+            category = "Formal & Attire",
+            ratePerDay = 12,
+            deposit = 30,
+            faculty = "Faculty of Business & Economics",
+            owner = OwnerInfo("Sarah Tan", "U2004921", 5.0, 22),
+            image = "https://images.unsplash.com/photo-1594938298603-c8148c4dae35?auto=format&fit=crop&w=600&q=80",
+            pickupSpots = listOf("FBE Lobby", "KK10", "DTC (Dewan Tunku Canselor)")
+        ),
+        RentalItem(
+            id = 2,
+            title = "Casio fx-570EX ClassWiz Calculator",
+            category = "Academic & Stationery",
+            ratePerDay = 5,
+            deposit = 20,
+            faculty = "FSKTM",
+            owner = OwnerInfo("Aiman Hafiz", "U2102834", 4.9, 14),
+            image = "https://images.unsplash.com/photo-1594980596870-8aa52a78d8cd?auto=format&fit=crop&w=600&q=80",
+            pickupSpots = listOf("FSKTM Foyer", "KK12 Dataran", "Main Library")
+        ),
+        RentalItem(
+            id = 3,
+            title = "Wireless Presenter Clicker with Red Laser",
+            category = "Tech & Gadgets",
+            ratePerDay = 4,
+            deposit = 20,
+            faculty = "Faculty of Science",
+            owner = OwnerInfo("Jason Yiew", "U2108743", 4.8, 9),
+            image = "https://images.unsplash.com/photo-1588508065123-287b28e013da?auto=format&fit=crop&w=600&q=80",
+            pickupSpots = listOf("Science Library", "KK8 Courtyard")
+        ),
+        RentalItem(
+            id = 4,
+            title = "Sony Alpha A6400 (Body + 16-50mm Lens Kit)",
+            category = "Media & Creative",
+            ratePerDay = 45,
+            deposit = 200,
+            faculty = "FSKTM",
+            owner = OwnerInfo("Kavitha R.", "U2109811", 4.95, 31),
+            image = "https://images.unsplash.com/photo-1516035069371-29a1b244cc32?auto=format&fit=crop&w=600&q=80",
+            pickupSpots = listOf("FSKTM Cafe", "KK12")
+        ),
+        RentalItem(
+            id = 5,
+            title = "Multi-Port USB-C Hub (HDMI 4K, 3x USB 3.0, PD)",
+            category = "Tech & Gadgets",
+            ratePerDay = 3,
+            deposit = 25,
+            faculty = "FSKTM",
+            owner = OwnerInfo("Zulhelmi", "U2103321", 4.7, 6),
+            image = "https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=600&q=80",
+            pickupSpots = listOf("FSKTM Block B", "KK12")
+        ),
+        RentalItem(
+            id = 6,
+            title = "Heavy Duty 4-Person Camping Tent for SUKMUM",
+            category = "Event & Outdoors",
+            ratePerDay = 20,
+            deposit = 80,
+            faculty = "Faculty of Engineering",
+            owner = OwnerInfo("Bryan Wong", "U2001198", 4.9, 18),
+            image = "https://images.unsplash.com/photo-1510312305653-8ed496efae75?auto=format&fit=crop&w=600&q=80",
+            pickupSpots = listOf("Engineering Tower", "KK1")
+        )
+    )
+
+    val initialRequests = listOf(
+        BorrowRequest(
+            id = 101,
+            title = "Need a USB-C to HDMI adapter for Viva Presentation!",
+            faculty = "FSKTM",
+            requester = "Lee Jia Wei",
+            timeframe = "Tomorrow, 9:00 AM - 1:00 PM",
+            bounty = "RM 8 for half day",
+            postedAgo = "15 mins ago"
+        ),
+        BorrowRequest(
+            id = 102,
+            title = "Looking for Convocation Mortarboard & Gown for pre-shoot",
+            faculty = "Faculty of Arts and Social Sciences",
+            requester = "Nurul Izzah",
+            timeframe = "This Saturday (Full Day)",
+            bounty = "RM 25 / day",
+            postedAgo = "1 hour ago"
+        ),
+        BorrowRequest(
+            id = 103,
+            title = "Microphone Rode Wireless GO II for club event coverage",
+            faculty = "Faculty of Engineering",
+            requester = "Darren Tan",
+            timeframe = "Friday 3 PM - Sunday",
+            bounty = "RM 35 / day",
+            postedAgo = "3 hours ago"
+        )
+    )
+}
