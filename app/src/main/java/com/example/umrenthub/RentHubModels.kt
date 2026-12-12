@@ -169,3 +169,50 @@ object MockData {
         )
     )
 }
+
+object CarbonCalculator {
+    private val emissionFactors = mapOf(
+        "Formal & Attire" to 25.0,
+        "Academic & Stationery" to 4.5,
+        "Tech & Gadgets" to 6.0,
+        "Media & Creative" to 55.0,
+        "Event & Outdoors" to 35.0
+    )
+
+    const val SUBSTITUTION_RATE = 0.70
+    const val RENTAL_USAGE_FACTOR = 0.40
+
+    fun calculateAvoidedCo2(category: String): Double {
+        val ef = emissionFactors[category] ?: 10.0
+        return String.format("%.2f", ef * SUBSTITUTION_RATE * RENTAL_USAGE_FACTOR).toDouble()
+    }
+
+    fun calculateGreenPoints(co2SavedKg: Double): Int {
+        return (co2SavedKg * 10).toInt()
+    }
+}
+
+object SecurityGuard {
+    private const val ALLOWED_DOMAIN = "@siswa.um.edu.my"
+
+    fun isValidUmEmail(email: String): Boolean {
+        val valid = email.trim().lowercase().endsWith(ALLOWED_DOMAIN)
+        if (!valid) {
+            android.util.Log.w("NFR2_SECURITY", "ACCESS DENIED: Non-UM email rejected ($email)")
+        } else {
+            android.util.Log.i("NFR2_SECURITY", "ACCESS GRANTED: Verified UM email ($email)")
+        }
+        return valid
+    }
+
+    fun canModifyListing(currentUserMatric: String, itemOwnerMatric: String): Boolean {
+        val authorized = currentUserMatric == itemOwnerMatric
+        if (!authorized) {
+            android.util.Log.w(
+                "NFR2_SECURITY",
+                "PERMISSION_DENIED: User $currentUserMatric attempted unauthorized edit on $itemOwnerMatric's listing"
+            )
+        }
+        return authorized
+    }
+}
