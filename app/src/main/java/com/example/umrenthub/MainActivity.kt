@@ -107,13 +107,15 @@ fun UMRentHubApp() {
         }
         onDispose { registration?.remove() } // stop listening when the screen closes
     }
+
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
 
     // Navigation & Data States
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Browse, 1 = Requests, 2 = Bookings
-    var items by remember { mutableStateOf(MockData.initialItems) }
+    var items by remember { mutableStateOf(listOf<RentalItem>()) }
+    var feedLoaded by remember { mutableStateOf(false) }
     var requests by remember { mutableStateOf(MockData.initialRequests) }
     var bookings by remember { mutableStateOf(listOf<Booking>()) }
 
@@ -129,11 +131,28 @@ fun UMRentHubApp() {
     var showBookingSuccessDialog by remember { mutableStateOf(false) }
     var isProfileMenuOpen by remember { mutableStateOf(false) }
 
-    // NFR1: Measure initial feed load latency
-    LaunchedEffect(Unit) {
+    // M3 + NFR1: live marketplace feed from Firestore, with a real load-time measurement
+    DisposableEffect(Unit) {
         val startTime = System.currentTimeMillis()
-        val elapsed = System.currentTimeMillis() - startTime
-        Log.d("NFR1_PERF", "Marketplace initial feed loaded (${items.size} items) in ${elapsed}ms")
+        var firstLoad = true
+        val registration = ItemRepository().listenToItems { snapshot, error ->
+            if (error != null) {
+                Log.e("FIRESTORE", "Failed to load items", error)
+                return@listenToItems
+            }
+            items = snapshot?.documents?.mapNotNull { it.toRentalItem() } ?: emptyList()
+            feedLoaded = true
+            if (firstLoad) {
+                firstLoad = false
+                val elapsed = System.currentTimeMillis() - startTime
+                Log.d(
+                    "NFR1_PERF",
+                    "Marketplace feed loaded from Firestore (${items.size} items) in ${elapsed}ms " +
+                            "(fromCache=${snapshot?.metadata?.isFromCache})"
+                )
+            }
+        }
+        onDispose { registration.remove() } // stop listening when the screen closes
     }
 
     // Filtered List with NFR1 Latency Measurement
@@ -145,7 +164,7 @@ fun UMRentHubApp() {
                         item.category.contains(searchQuery, ignoreCase = true)
                 val matchesCategory = selectedCategory == "All" || item.category == selectedCategory
                 val matchesFaculty = !filterFacultyOnly || item.faculty == currentUser.department
-                matchesSearch && matchesCategory && matchesFaculty
+                item.available && matchesSearch && matchesCategory && matchesFaculty
             }
         }
         Log.d("NFR1_PERF", "Search/Filter completed in ${filterTime}ms (Results: ${result.size})")
@@ -328,6 +347,24 @@ fun UMRentHubApp() {
                                 onClick = { isProfileMenuOpen = false }
                             )
 
+                            // Pilot seeding: copies the 6 demo listings into Firestore (one-time, dev only)
+                            DropdownMenuItem(
+                                text = { Text("Seed demo listings (dev)", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    isProfileMenuOpen = false
+                                    DemoSeeder.seed()
+                                        .addOnSuccessListener {
+                                            coroutineScope.launch { snackbarHostState.showSnackbar("6 demo listings added to Firestore") }
+                                        }
+                                        .addOnFailureListener { e ->
+                                            coroutineScope.launch { snackbarHostState.showSnackbar("Seeding failed: ${e.message}") }
+                                        }
+                                }
+                            )
+
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = Slate200)
 
                             DropdownMenuItem(
@@ -429,7 +466,7 @@ fun UMRentHubApp() {
                     if (filteredItems.isEmpty()) {
                         item {
                             EmptyStateCard(
-                                title = "No items match your search.",
+                                title = if (!feedLoaded) "Loading listings..." else "No items match your search.",
                                 subtitle = "Post a shoutout on the Wanted tab to ask peers!"
                             )
                         }
@@ -439,16 +476,21 @@ fun UMRentHubApp() {
                                 item = rentalItem,
                                 onRentClick = { selectedItemForBooking = rentalItem },
                                 onDeleteClick = {
-                                    if (SecurityGuard.canModifyListing(currentUser.matric, rentalItem.owner.matric)) {
-                                        items = items.filter { it.id != rentalItem.id }
-                                        coroutineScope.launch {
-                                            snackbarHostState.showSnackbar("Listing removed")
+                                    // NFR2: Firestore rules decide. Non-owners get PERMISSION_DENIED from the server.
+                                    ItemRepository().deleteItem(rentalItem.id)
+                                        .addOnSuccessListener {
+                                            coroutineScope.launch { snackbarHostState.showSnackbar("Listing removed") }
                                         }
-                                    } else {
-                                        coroutineScope.launch {
-                                            snackbarHostState.showSnackbar("Access Denied: You can only delete your own listings")
+                                        .addOnFailureListener { e ->
+                                            Log.w(
+                                                "NFR2_SECURITY",
+                                                "PERMISSION_DENIED: delete blocked on item ${rentalItem.id} (owner ${rentalItem.ownerId})",
+                                                e
+                                            )
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("Access denied: you can only delete your own listings")
+                                            }
                                         }
-                                    }
                                 }
                             )
                         }
@@ -580,18 +622,26 @@ fun UMRentHubApp() {
         LendItemDialog(
             onDismiss = { isLendModalOpen = false },
             onPublish = { title, category, rate, deposit, pickup ->
-                val newItem = RentalItem(
-                    id = System.currentTimeMillis().toString(),
-                    title = title,
-                    category = category,
-                    ratePerDay = rate,
-                    deposit = deposit,
-                    faculty = currentUser.department,
-                    owner = OwnerInfo(currentUser.name, currentUser.matric, 5.0, 1),
-                    image = "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=600&q=80",
-                    pickupSpots = listOf(pickup.ifBlank { "FSKTM Foyer" }, "KK12 Dataran")
-                )
-                items = listOf(newItem) + items
+                // M3: publish the listing to Firestore; the live feed shows it automatically
+                val uid = FirebaseAuth.getInstance().currentUser?.uid
+                if (uid != null) {
+                    ItemRepository().addItem(
+                        uid,
+                        currentUser.name,
+                        currentUser.matric,
+                        currentUser.department,
+                        title,
+                        category,
+                        rate,
+                        deposit,
+                        listOf(pickup.ifBlank { "FSKTM Foyer" }),
+                        "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=600&q=80"
+                    ).addOnSuccessListener {
+                        coroutineScope.launch { snackbarHostState.showSnackbar("Listing published") }
+                    }.addOnFailureListener { e ->
+                        coroutineScope.launch { snackbarHostState.showSnackbar("Could not publish: ${e.message}") }
+                    }
+                }
                 isLendModalOpen = false
                 activeTab = 0
             }
