@@ -32,7 +32,8 @@ data class RentalItem(
     val image: String,
     val available: Boolean = true,
     val pickupSpots: List<String>,
-    val ownerId: String = ""        // Firebase UID of the owner
+    val ownerId: String = "",       // Firebase UID of the owner
+    val bookedDates: List<String> = emptyList()  // "2026-12-21", ... (FR3.2)
 )
 
 data class BorrowRequest(
@@ -46,15 +47,28 @@ data class BorrowRequest(
     val postedAgo: String
 )
 
-data class Booking(
-    val id: Long,
-    val item: RentalItem,
+/** One document from the Firestore "bookings" collection. */
+data class BookingRecord(
+    val id: String,
+    val itemId: String,
+    val itemTitle: String,
+    val itemCategory: String,
+    val itemImage: String,
+    val ownerId: String,
+    val ownerName: String,
+    val renterId: String,
+    val renterName: String,
+    val dates: List<String>,
+    val startDate: String,
+    val endDate: String,
     val days: Int,
     val totalCost: Int,
     val deposit: Int,
     val pickupSpot: String,
-    val status: String = "Pending Confirmation",
-    val date: String
+    val status: String,
+    val co2SavedKg: Double,
+    val greenPoints: Int,
+    val updatedAtMillis: Long
 )
 
 object MockData {
@@ -244,7 +258,36 @@ fun DocumentSnapshot.toRentalItem(): RentalItem? {
         pickupSpots = (get("pickupSpots") as? List<*>)
             ?.filterIsInstance<String>()
             ?.ifEmpty { null } ?: listOf("FSKTM Foyer"),
-        ownerId = getString("ownerId").orEmpty()
+        ownerId = getString("ownerId").orEmpty(),
+        bookedDates = (get("bookedDates") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+    )
+}
+
+/** Converts a Firestore "bookings" document into a BookingRecord. */
+fun DocumentSnapshot.toBookingRecord(): BookingRecord? {
+    val itemId = getString("itemId") ?: return null
+    return BookingRecord(
+        id = id,
+        itemId = itemId,
+        itemTitle = getString("itemTitle").orEmpty(),
+        itemCategory = getString("itemCategory").orEmpty(),
+        itemImage = getString("itemImage").orEmpty(),
+        ownerId = getString("ownerId").orEmpty(),
+        ownerName = getString("ownerName").orEmpty(),
+        renterId = getString("renterId").orEmpty(),
+        renterName = getString("renterName").orEmpty(),
+        dates = (get("dates") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+        startDate = getString("startDate").orEmpty(),
+        endDate = getString("endDate").orEmpty(),
+        days = getLong("days")?.toInt() ?: 1,
+        totalCost = getLong("totalCost")?.toInt() ?: 0,
+        deposit = getLong("deposit")?.toInt() ?: 0,
+        pickupSpot = getString("pickupSpot").orEmpty(),
+        status = getString("status").orEmpty(),
+        co2SavedKg = getDouble("co2SavedKg") ?: 0.0,
+        greenPoints = getLong("greenPoints")?.toInt() ?: 0,
+        // A brand-new write has no server time yet -> treat it as newest
+        updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time ?: Long.MAX_VALUE
     )
 }
 
