@@ -36,6 +36,10 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.system.measureTimeMillis
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
+import com.google.firebase.auth.FirebaseAuth
+import android.net.Uri
 
 val Indigo600 = Color(0xFF4F46E5)
 val Indigo700 = Color(0xFF4338CA)
@@ -54,6 +58,14 @@ val Slate900 = Color(0xFF0F172A)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // FR1.3: block the marketplace for anyone who isn't signed in
+        if (FirebaseAuth.getInstance().currentUser == null) {
+            startActivity(Intent(this, LoginActivity::class.java))
+            finish()
+            return
+        }
+
         setContent {
             MaterialTheme(
                 colorScheme = lightColorScheme(
@@ -71,9 +83,33 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UMRentHubApp() {
-    val currentUser = MockData.currentUser
+    // Real signed-in user from Firestore (falls back to mock data until it loads)
+    var currentUser by remember { mutableStateOf(MockData.currentUser) }
+
+    DisposableEffect(Unit) {
+        val fbUser = FirebaseAuth.getInstance().currentUser
+        val registration = fbUser?.let { user ->
+            UserRepository().listenToProfile(user.uid) { doc, _ ->
+                if (doc != null && doc.exists()) {
+                    val email = user.email.orEmpty()
+                    val name = doc.getString("name").orEmpty().ifBlank { email.substringBefore("@") }
+                    val faculty = doc.getString("faculty").orEmpty()
+                    currentUser = UserProfile(
+                        name = name,
+                        matric = doc.getString("matric").orEmpty(),
+                        faculty = faculty,
+                        department = faculty,
+                        email = email,
+                        avatar = "https://ui-avatars.com/api/?background=4F46E5&color=fff&name=" + Uri.encode(name)
+                    )
+                }
+            }
+        }
+        onDispose { registration?.remove() } // stop listening when the screen closes
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     // Navigation & Data States
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Browse, 1 = Requests, 2 = Bookings
@@ -279,10 +315,8 @@ fun UMRentHubApp() {
                                 },
                                 onClick = {
                                     isProfileMenuOpen = false
-                                    SecurityGuard.isValidUmEmail(currentUser.email)
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Siswa verification active (${currentUser.email})")
-                                    }
+                                    // FR1.2: open the Java profile screen
+                                    context.startActivity(Intent(context, ProfileActivity::class.java))
                                 }
                             )
 
@@ -319,9 +353,11 @@ fun UMRentHubApp() {
                                 },
                                 onClick = {
                                     isProfileMenuOpen = false
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("Signed out of demo session")
-                                    }
+                                    // FR1.3: real sign-out, clear back stack so Back can't return here
+                                    FirebaseAuth.getInstance().signOut()
+                                    val intent = Intent(context, LoginActivity::class.java)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                                    context.startActivity(intent)
                                 }
                             )
                         }

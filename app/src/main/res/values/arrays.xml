@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="faculties">
+        <item>Select faculty</item>
+        <item>FSKTM</item>
+        <item>Faculty of Engineering</item>
+        <item>Faculty of Science</item>
+        <item>Faculty of Business &amp; Economics</item>
+        <item>Faculty of Arts and Social Sciences</item>
+        <item>Faculty of Built Environment</item>
+        <item>Faculty of Education</item>
+        <item>Faculty of Law</item>
+        <item>Faculty of Medicine</item>
+        <item>Faculty of Dentistry</item>
+        <item>Faculty of Pharmacy</item>
+        <item>Faculty of Languages and Linguistics</item>
+        <item>Faculty of Creative Arts</item>
+        <item>Faculty of Sport and Exercise Science</item>
+        <item>Academy of Islamic Studies</item>
+        <item>Academy of Malay Studies</item>
+    </string-array>
+
+    <string-array name="colleges">
+        <item>Select college</item>
+        <item>KK1</item><item>KK2</item><item>KK3</item><item>KK4</item>
+        <item>KK5</item><item>KK6</item><item>KK7</item><item>KK8</item>
+        <item>KK9</item><item>KK10</item><item>KK11</item><item>KK12</item>
+        <item>KK13</item>
+        <item>Off-campus</item>
+    </string-array>
+</resources>

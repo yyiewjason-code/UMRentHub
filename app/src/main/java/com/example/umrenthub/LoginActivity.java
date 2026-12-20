@@ -29,6 +29,7 @@ public class LoginActivity extends ComponentActivity {
         // FR1.3: if already signed in and verified, skip the login screen
         FirebaseUser current = auth.getCurrentUser();
         if (current != null && current.isEmailVerified()) {
+            new UserRepository().ensureProfile(current); // NEW: make sure users/{uid} exists
             openMarketplace();
             return;
         }
@@ -97,11 +98,22 @@ public class LoginActivity extends ComponentActivity {
                 .addOnSuccessListener(result -> {
                     FirebaseUser user = result.getUser();
                     if (user != null && user.isEmailVerified()) {
-                        openMarketplace();
+                        // NEW: create the Firestore profile on first login, then open the app
+                        new UserRepository().ensureProfile(user)
+                                .addOnCompleteListener(t -> {
+                                    if (!t.isSuccessful()) {
+                                        toast("Profile could not be saved: " + t.getException().getMessage());
+                                    }
+                                    openMarketplace();
+                                });
                     } else {
+                        // NEW: resend the verification link
+                        if (user != null) {
+                            user.sendEmailVerification();
+                        }
                         auth.signOut();
                         setLoading(false);
-                        toast("Please verify your UM email first (check your Siswa inbox).");
+                        toast("Please verify your UM email first. We've sent the link again — check Inbox and Junk.");
                     }
                 })
                 .addOnFailureListener(e -> {
