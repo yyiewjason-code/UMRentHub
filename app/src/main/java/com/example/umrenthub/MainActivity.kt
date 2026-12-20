@@ -581,7 +581,7 @@ fun UMRentHubApp() {
             onDismiss = { isLendModalOpen = false },
             onPublish = { title, category, rate, deposit, pickup ->
                 val newItem = RentalItem(
-                    id = System.currentTimeMillis(),
+                    id = System.currentTimeMillis().toString(),
                     title = title,
                     category = category,
                     ratePerDay = rate,
