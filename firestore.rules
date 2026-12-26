@@ -23,6 +23,12 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/bookings/$(bookingId)).data;
     }
 
+    // True if the signed-in user is the renter or the owner of this booking
+    function isBookingParty(bookingId) {
+      return bookingData(bookingId).renterId == request.auth.uid
+          || bookingData(bookingId).ownerId == request.auth.uid;
+    }
+
     // ---------- users (M1) ----------
     match /users/{userId} {
       allow read: if isUmStudent();
@@ -110,6 +116,29 @@ service cloud.firestore {
         && request.resource.data.reporterId == request.auth.uid
         && request.resource.data.status == 'pending';
       allow read, update, delete: if false;
+    }
+
+    // ---------- photos (FR3.3 handover/return, FR4.2 disputes, FR2.3 listing) ----------
+    match /photos/{photoId} {
+      // Upload as yourself, under ~900 KB. Booking photos only by the booking's renter/owner.
+      allow create: if isUmStudent()
+        && request.resource.data.uploaderId == request.auth.uid
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 900000
+        && (
+             request.resource.data.kind == 'listing'
+          || (request.resource.data.kind in ['handover', 'return']
+                && isBookingParty(request.resource.data.bookingId))
+        );
+
+      // Listing photos: any UM student. Booking photos: ONLY the renter and owner
+      // (NFR2 test: an uninvolved account cannot view dispute photos).
+      allow read: if isUmStudent() && (
+           resource.data.kind == 'listing'
+        || isBookingParty(resource.data.bookingId)
+      );
+
+      allow update, delete: if false; // evidence can't be changed afterwards
     }
 
     // ---------- campus climate stats (M5 FR5.2) ----------
