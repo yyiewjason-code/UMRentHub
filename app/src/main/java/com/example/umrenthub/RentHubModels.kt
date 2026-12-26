@@ -11,7 +11,8 @@ data class UserProfile(
     val faculty: String,
     val department: String,
     val email: String,
-    val avatar: String
+    val avatar: String,
+    val college: String = ""
 )
 
 data class OwnerInfo(
@@ -33,7 +34,9 @@ data class RentalItem(
     val available: Boolean = true,
     val pickupSpots: List<String>,
     val ownerId: String = "",       // Firebase UID of the owner
-    val bookedDates: List<String> = emptyList()  // "2026-12-21", ... (FR3.2)
+    val bookedDates: List<String> = emptyList(),  // "2026-12-21", ... (FR3.2)
+    val college: String = "",                     // owner's residential college (FR3.1)
+    val listingType: String = "rent"              // "rent" or "sell" (FR3.1)
 )
 
 data class BorrowRequest(
@@ -259,7 +262,26 @@ fun DocumentSnapshot.toRentalItem(): RentalItem? {
             ?.filterIsInstance<String>()
             ?.ifEmpty { null } ?: listOf("FSKTM Foyer"),
         ownerId = getString("ownerId").orEmpty(),
-        bookedDates = (get("bookedDates") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+        bookedDates = (get("bookedDates") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+        college = getString("college").orEmpty(),
+        listingType = getString("listingType") ?: "rent"
+    )
+}
+
+/** Converts a Firestore "reviews" document into the PeerReview Jason's ReviewCard displays. */
+fun DocumentSnapshot.toPeerReview(): PeerReview? {
+    val bookingId = getString("bookingId") ?: return null
+    val created = getTimestamp("createdAt")?.toDate()
+    return PeerReview(
+        id = id,
+        bookingId = bookingId,
+        targetName = getString("targetName").orEmpty(),
+        reviewerName = getString("reviewerName").orEmpty(),
+        rating = getLong("rating")?.toInt() ?: 0,
+        comment = getString("comment").orEmpty(),
+        date = if (created != null)
+            java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.ENGLISH).format(created)
+        else "Just now"
     )
 }
 
