@@ -90,7 +90,7 @@ fun UMRentHubApp() {
     var currentUser by remember { mutableStateOf(MockData.currentUser) }
     var hiddenItemIds by remember { mutableStateOf(setOf<Long>()) }
     var itemToReport by remember { mutableStateOf<RentalItem?>(null) }
-    var bookingToReview by remember { mutableStateOf<Booking?>(null) }
+    var bookingToReview by remember { mutableStateOf<BookingRecord?>(null) }
     var reviews by remember { mutableStateOf(listOf<PeerReview>()) }
     var selectedCollege by remember { mutableStateOf("All Colleges") }
     var selectedListingMode by remember { mutableStateOf("All") }
