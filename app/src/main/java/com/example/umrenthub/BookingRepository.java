@@ -133,9 +133,26 @@ public class BookingRepository {
         return setStatus(bookingId, STATUS_ACCEPTED);
     }
 
-    /** Owner confirms the item was handed to the renter (FR3.3 checklist goes here later). */
-    public Task<Void> markHandedOver(String bookingId) {
-        return setStatus(bookingId, STATUS_HANDED_OVER);
+    /**
+     * FR3.3: owner completes the handover checklist.
+     * Saves the condition photos AND marks the booking as handed over in one batch.
+     */
+    public Task<Void> markHandedOver(String bookingId, String uploaderId, List<String> photosBase64) {
+        WriteBatch batch = db.batch();
+        PhotoRepository photos = new PhotoRepository();
+        List<String> photoIds = new ArrayList<>();
+        for (String data : photosBase64) {
+            DocumentReference ref = photos.newPhotoRef();
+            batch.set(ref, PhotoRepository.photoDoc(data, uploaderId, bookingId, null,
+                    PhotoRepository.KIND_HANDOVER));
+            photoIds.add(ref.getId());
+        }
+        Map<String, Object> update = new HashMap<>();
+        update.put("status", STATUS_HANDED_OVER);
+        update.put("handoverPhotos", photoIds);
+        update.put("updatedAt", FieldValue.serverTimestamp());
+        batch.update(db.collection(BOOKINGS).document(bookingId), update);
+        return batch.commit();
     }
 
     /** Owner rejects -> booking closed and the dates become free again. */
@@ -149,11 +166,12 @@ public class BookingRepository {
     }
 
     /**
-     * FR5.1: owner confirms the item came back.
-     * In one transaction: mark returned, calculate avoided CO2e + Green Points,
-     * and add it to the campus-wide total (FR5.2). Returns the CO2e saved.
+     * FR3.3 + FR5.1: owner completes the return checklist.
+     * In one transaction: save the return photos, mark returned, calculate avoided
+     * CO2e + Green Points, and add it to the campus-wide total (FR5.2).
+     * Returns the CO2e saved.
      */
-    public Task<Double> confirmReturn(String bookingId) {
+    public Task<Double> confirmReturn(String bookingId, String uploaderId, List<String> photosBase64) {
         DocumentReference bookingRef = db.collection(BOOKINGS).document(bookingId);
         DocumentReference campusRef = db.collection("stats").document("campus");
 
@@ -172,7 +190,17 @@ public class BookingRepository {
             double co2 = CarbonCalculator.INSTANCE.calculateAvoidedCo2(category == null ? "" : category);
             int points = CarbonCalculator.INSTANCE.calculateGreenPoints(co2);
 
+            // Return photos (FR3.3), kept as evidence for disputes (FR4.2)
+            List<String> photoIds = new ArrayList<>();
+            for (String data : photosBase64) {
+                DocumentReference photoRef = db.collection(PhotoRepository.PHOTOS).document();
+                transaction.set(photoRef, PhotoRepository.photoDoc(data, uploaderId, bookingId, null,
+                        PhotoRepository.KIND_RETURN));
+                photoIds.add(photoRef.getId());
+            }
+
             Map<String, Object> update = new HashMap<>();
+            update.put("returnPhotos", photoIds);
             update.put("status", STATUS_RETURNED);
             update.put("co2SavedKg", co2);
             update.put("greenPoints", points);

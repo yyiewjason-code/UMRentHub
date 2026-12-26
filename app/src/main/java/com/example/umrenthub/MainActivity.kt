@@ -91,6 +91,7 @@ fun UMRentHubApp() {
     var hiddenItemIds by remember { mutableStateOf(setOf<String>()) }   // hidden right after I report them
     var itemToReport by remember { mutableStateOf<RentalItem?>(null) }
     var bookingToReview by remember { mutableStateOf<BookingRecord?>(null) }
+    var checklist by remember { mutableStateOf<Pair<BookingRecord, String>?>(null) }  // FR3.3: booking + "handover"/"return"
     var reviews by remember { mutableStateOf(listOf<PeerReview>()) }          // reviews about me (FR4.1)
     var reviewedBookingIds by remember { mutableStateOf(setOf<String>()) }   // bookings I already reviewed
     var selectedCollege by remember { mutableStateOf("All Colleges") }
@@ -258,14 +259,10 @@ fun UMRentHubApp() {
                 .addOnSuccessListener { done("Request accepted") }.addOnFailureListener(::fail)
             "reject" -> repo.reject(booking.id, booking.itemId, booking.dates)
                 .addOnSuccessListener { done("Request rejected, dates released") }.addOnFailureListener(::fail)
-            "handover" -> repo.markHandedOver(booking.id)
-                .addOnSuccessListener { done("Marked as handed over") }.addOnFailureListener(::fail)
+            "handover" -> checklist = booking to "handover"   // FR3.3: checklist + photos first
             "cancel" -> repo.cancel(booking.id, booking.itemId, booking.dates)
                 .addOnSuccessListener { done("Request cancelled") }.addOnFailureListener(::fail)
-            "return" -> repo.confirmReturn(booking.id)
-                .addOnSuccessListener { co2 ->
-                    done("Returned! ${String.format(Locale.US, "%.2f", co2)} kg CO2e avoided")
-                }.addOnFailureListener(::fail)
+            "return" -> checklist = booking to "return"       // FR3.3: checklist + photos first
             "review" -> bookingToReview = booking   // opens Jason's LeaveReviewDialog
         }
     }
@@ -873,6 +870,45 @@ fun UMRentHubApp() {
         )
     }
 
+    // DIALOG 7: HANDOVER / RETURN CHECKLIST WITH PHOTOS (FR3.3)
+    checklist?.let { (booking, mode) ->
+        HandoverChecklistDialog(
+            mode = mode,
+            itemTitle = booking.itemTitle,
+            onDismiss = { checklist = null },
+            onConfirm = { photos ->
+                checklist = null
+                val uid = FirebaseAuth.getInstance().currentUser?.uid
+                if (uid != null) {
+                    val encoded = photos.map { PhotoUtils.toBase64(it) }   // compress for Firestore
+                    val repo = BookingRepository()
+                    coroutineScope.launch { snackbarHostState.showSnackbar("Uploading ${photos.size} photo(s)...") }
+                    if (mode == "handover") {
+                        repo.markHandedOver(booking.id, uid, encoded)
+                            .addOnSuccessListener {
+                                coroutineScope.launch { snackbarHostState.showSnackbar("Handed over with ${photos.size} condition photo(s)") }
+                            }
+                            .addOnFailureListener { e ->
+                                Log.w("BOOKING", "Handover failed for ${booking.id}", e)
+                                coroutineScope.launch { snackbarHostState.showSnackbar("Handover failed: ${e.message}") }
+                            }
+                    } else {
+                        repo.confirmReturn(booking.id, uid, encoded)
+                            .addOnSuccessListener { co2 ->
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("Returned! ${String.format(Locale.US, "%.2f", co2)} kg CO2e avoided")
+                                }
+                            }
+                            .addOnFailureListener { e ->
+                                Log.w("BOOKING", "Return failed for ${booking.id}", e)
+                                coroutineScope.launch { snackbarHostState.showSnackbar("Return failed: ${e.message}") }
+                            }
+                    }
+                }
+            }
+        )
+    }
+
     // DIALOG 4: BOOKING SUCCESS
     if (showBookingSuccessDialog) {
         AlertDialog(
@@ -1375,6 +1411,15 @@ fun BookingCard(
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
+                }
+            }
+
+            // FR3.3: condition photos taken at handover and return
+            if (booking.handoverPhotos.isNotEmpty() || booking.returnPhotos.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    BookingPhotosRow("Handover photos", booking.handoverPhotos)
+                    BookingPhotosRow("Return photos", booking.returnPhotos)
                 }
             }
 

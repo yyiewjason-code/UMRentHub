@@ -71,7 +71,9 @@ data class BookingRecord(
     val status: String,
     val co2SavedKg: Double,
     val greenPoints: Int,
-    val updatedAtMillis: Long
+    val updatedAtMillis: Long,
+    val handoverPhotos: List<String> = emptyList(),   // photo IDs (FR3.3)
+    val returnPhotos: List<String> = emptyList()      // photo IDs (FR3.3 / FR4.2)
 )
 
 object MockData {
@@ -309,7 +311,9 @@ fun DocumentSnapshot.toBookingRecord(): BookingRecord? {
         co2SavedKg = getDouble("co2SavedKg") ?: 0.0,
         greenPoints = getLong("greenPoints")?.toInt() ?: 0,
         // A brand-new write has no server time yet -> treat it as newest
-        updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time ?: Long.MAX_VALUE
+        updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time ?: Long.MAX_VALUE,
+        handoverPhotos = (get("handoverPhotos") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+        returnPhotos = (get("returnPhotos") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
     )
 }
 
