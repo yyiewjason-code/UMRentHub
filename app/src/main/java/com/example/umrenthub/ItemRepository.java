@@ -31,20 +31,22 @@ public class ItemRepository {
 
     /** FR3: a signed-in student publishes a new rental listing. */
     public Task<DocumentReference> addItem(String ownerId, String ownerName, String ownerMatric,
-                                           String faculty, String title, String category,
+                                           String faculty, String college, String listingType,
+                                           String title, String category,
                                            int ratePerDay, int deposit,
                                            List<String> pickupSpots, String imageUrl) {
         Map<String, Object> item = new HashMap<>();
         item.put("title", title);
         item.put("category", category);
         item.put("description", "");
-        item.put("listingType", "rent");
+        item.put("listingType", listingType);  // "rent" or "sell" (FR3.1 filter)
         item.put("ratePerDay", ratePerDay);
         item.put("deposit", deposit);
         item.put("ownerId", ownerId);          // checked by security rules (NFR2)
         item.put("ownerName", ownerName);
         item.put("ownerMatric", ownerMatric);
         item.put("faculty", faculty);
+        item.put("college", college);          // owner's residential college (FR3.1 filter)
         item.put("pickupSpots", pickupSpots);
         item.put("imageUrl", imageUrl);
         item.put("status", "available");

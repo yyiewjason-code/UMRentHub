@@ -88,10 +88,11 @@ class MainActivity : ComponentActivity() {
 fun UMRentHubApp() {
     // Real signed-in user from Firestore (falls back to mock data until it loads)
     var currentUser by remember { mutableStateOf(MockData.currentUser) }
-    var hiddenItemIds by remember { mutableStateOf(setOf<Long>()) }
+    var hiddenItemIds by remember { mutableStateOf(setOf<String>()) }   // hidden right after I report them
     var itemToReport by remember { mutableStateOf<RentalItem?>(null) }
     var bookingToReview by remember { mutableStateOf<BookingRecord?>(null) }
-    var reviews by remember { mutableStateOf(listOf<PeerReview>()) }
+    var reviews by remember { mutableStateOf(listOf<PeerReview>()) }          // reviews about me (FR4.1)
+    var reviewedBookingIds by remember { mutableStateOf(setOf<String>()) }   // bookings I already reviewed
     var selectedCollege by remember { mutableStateOf("All Colleges") }
     var selectedListingMode by remember { mutableStateOf("All") }
 
@@ -110,7 +111,8 @@ fun UMRentHubApp() {
                         faculty = faculty,
                         department = faculty,
                         email = email,
-                        avatar = "https://ui-avatars.com/api/?background=4F46E5&color=fff&name=" + Uri.encode(name)
+                        avatar = "https://ui-avatars.com/api/?background=4F46E5&color=fff&name=" + Uri.encode(name),
+                        college = doc.getString("college").orEmpty()
                     )
                 }
             }
@@ -189,8 +191,28 @@ fun UMRentHubApp() {
         onDispose { registration.remove() } // stop listening when the screen closes
     }
 
+    // M4 FR4.1: live reviews about me + which bookings I have already reviewed
+    DisposableEffect(Unit) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        val repo = ReviewRepository()
+        val regs = if (uid == null) emptyList() else listOf(
+            repo.listenReviewsAbout(uid) { snap, error ->
+                if (error != null) { Log.e("FIRESTORE", "reviews about me failed", error); return@listenReviewsAbout }
+                reviews = snap?.documents?.mapNotNull { it.toPeerReview() } ?: emptyList()
+            },
+            repo.listenReviewsBy(uid) { snap, error ->
+                if (error != null) { Log.e("FIRESTORE", "my reviews failed", error); return@listenReviewsBy }
+                reviewedBookingIds = snap?.documents?.mapNotNull { it.getString("bookingId") }?.toSet() ?: emptySet()
+            }
+        )
+        onDispose { regs.forEach { it.remove() } }
+    }
+
     // Filtered List with NFR1 Latency Measurement
-    val filteredItems = remember(items, searchQuery, selectedCategory, filterFacultyOnly) {
+    val filteredItems = remember(
+        items, searchQuery, selectedCategory, filterFacultyOnly,
+        selectedCollege, selectedListingMode, hiddenItemIds, currentUser
+    ) {
         var result: List<RentalItem> = emptyList()
         val filterTime = measureTimeMillis {
             result = items.filter { item ->
@@ -198,7 +220,18 @@ fun UMRentHubApp() {
                         item.category.contains(searchQuery, ignoreCase = true)
                 val matchesCategory = selectedCategory == "All" || item.category == selectedCategory
                 val matchesFaculty = !filterFacultyOnly || item.faculty == currentUser.department
-                item.available && matchesSearch && matchesCategory && matchesFaculty
+                // FR3.1: residential college = owner's college OR a pickup spot at that college ("KK12 Dataran")
+                val matchesCollege = selectedCollege == "All Colleges" ||
+                        item.college == selectedCollege ||
+                        item.pickupSpots.any { it.substringBefore(" ") == selectedCollege }
+                // FR3.1: rent or buy
+                val matchesMode = when (selectedListingMode) {
+                    "Rent" -> item.listingType == "rent"
+                    "Buy" -> item.listingType == "sell"
+                    else -> true
+                }
+                item.available && item.id !in hiddenItemIds &&
+                        matchesSearch && matchesCategory && matchesFaculty && matchesCollege && matchesMode
             }
         }
         Log.d("NFR1_PERF", "Search/Filter completed in ${filterTime}ms (Results: ${result.size})")
@@ -233,6 +266,7 @@ fun UMRentHubApp() {
                 .addOnSuccessListener { co2 ->
                     done("Returned! ${String.format(Locale.US, "%.2f", co2)} kg CO2e avoided")
                 }.addOnFailureListener(::fail)
+            "review" -> bookingToReview = booking   // opens Jason's LeaveReviewDialog
         }
     }
 
@@ -520,6 +554,16 @@ fun UMRentHubApp() {
                         )
                     }
 
+                    // FR3.1: Jason's college + rent/buy filters
+                    item {
+                        CollegeAndTypeFilterRow(
+                            selectedCollege = selectedCollege,
+                            onCollegeSelect = { selectedCollege = it },
+                            selectedListingMode = selectedListingMode,
+                            onListingModeSelect = { selectedListingMode = it }
+                        )
+                    }
+
                     if (filteredItems.isEmpty()) {
                         item {
                             EmptyStateCard(
@@ -532,6 +576,9 @@ fun UMRentHubApp() {
                             MarketplaceItemCard(
                                 item = rentalItem,
                                 onRentClick = { selectedItemForBooking = rentalItem },
+                                // FR4.3: no flag on my own listings
+                                onReportClick = if (rentalItem.ownerId == FirebaseAuth.getInstance().currentUser?.uid) null
+                                else { { itemToReport = rentalItem } },
                                 onDeleteClick = {
                                     // NFR2: Firestore rules decide. Non-owners get PERMISSION_DENIED from the server.
                                     ItemRepository().deleteItem(rentalItem.id)
@@ -618,6 +665,9 @@ fun UMRentHubApp() {
                         )
                     }
 
+                    // FR5.3: Jason's climate education cards + leaderboard
+                    item { ClimateEducationSection() }
+
                     item {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
                             Text(
@@ -643,6 +693,7 @@ fun UMRentHubApp() {
                             BookingCard(
                                 booking = booking,
                                 isOwnerView = true,
+                                canReview = booking.id !in reviewedBookingIds,
                                 onAction = { action -> handleBookingAction(booking, action) }
                             )
                         }
@@ -664,9 +715,30 @@ fun UMRentHubApp() {
                             BookingCard(
                                 booking = booking,
                                 isOwnerView = false,
+                                canReview = booking.id !in reviewedBookingIds,
                                 onAction = { action -> handleBookingAction(booking, action) }
                             )
                         }
+                    }
+
+                    // FR4.1: reviews other students wrote about me (Jason's ReviewCard)
+                    item {
+                        val avg = if (reviews.isEmpty()) null else reviews.map { it.rating }.average()
+                        Text(
+                            if (avg == null) "Reviews about me"
+                            else "Reviews about me (${String.format(Locale.US, "%.1f", avg)} ★, ${reviews.size})",
+                            fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Slate800
+                        )
+                    }
+                    if (reviews.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "No reviews yet.",
+                                subtitle = "After a rental is returned, both sides can rate each other."
+                            )
+                        }
+                    } else {
+                        items(reviews, key = { "review-" + it.id }) { review -> ReviewCard(review) }
                     }
                 }
             }
@@ -700,7 +772,7 @@ fun UMRentHubApp() {
     if (isLendModalOpen) {
         LendItemDialog(
             onDismiss = { isLendModalOpen = false },
-            onPublish = { title, category, rate, deposit, pickup ->
+            onPublish = { title, category, rate, deposit, pickup, listingType ->
                 // M3: publish the listing to Firestore; the live feed shows it automatically
                 val uid = FirebaseAuth.getInstance().currentUser?.uid
                 if (uid != null) {
@@ -709,6 +781,8 @@ fun UMRentHubApp() {
                         currentUser.name,
                         currentUser.matric,
                         currentUser.department,
+                        currentUser.college,
+                        listingType,
                         title,
                         category,
                         rate,
@@ -744,6 +818,57 @@ fun UMRentHubApp() {
                 requests = listOf(newReq) + requests
                 isRequestModalOpen = false
                 activeTab = 1
+            }
+        )
+    }
+
+    // DIALOG 5: REPORT LISTING (FR4.3, Jason's dialog)
+    itemToReport?.let { item ->
+        ReportListingDialog(
+            itemTitle = item.title,
+            onDismiss = { itemToReport = null },
+            onConfirmReport = { reason, details ->
+                val uid = FirebaseAuth.getInstance().currentUser?.uid
+                if (uid != null) {
+                    hiddenItemIds = hiddenItemIds + item.id   // hide immediately on my screen
+                    ReportRepository().reportAndHide(item.id, item.title, item.ownerId, uid, reason, details)
+                        .addOnSuccessListener {
+                            coroutineScope.launch { snackbarHostState.showSnackbar("Reported. Listing hidden pending review.") }
+                        }
+                        .addOnFailureListener { e ->
+                            Log.w("REPORT", "Report failed for ${item.id}", e)
+                            coroutineScope.launch { snackbarHostState.showSnackbar("Report failed: ${e.message}") }
+                        }
+                }
+                itemToReport = null
+            }
+        )
+    }
+
+    // DIALOG 6: LEAVE A REVIEW (FR4.1, Jason's dialog)
+    bookingToReview?.let { booking ->
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        val iAmOwner = booking.ownerId == uid
+        val targetName = if (iAmOwner) booking.renterName else booking.ownerName
+        val targetId = if (iAmOwner) booking.renterId else booking.ownerId
+        LeaveReviewDialog(
+            targetName = targetName,
+            onDismiss = { bookingToReview = null },
+            onSubmit = { rating, comment ->
+                if (uid != null) {
+                    ReviewRepository().addReview(
+                        booking.id, booking.itemTitle,
+                        uid, currentUser.name,
+                        targetId, targetName,
+                        rating, comment
+                    ).addOnSuccessListener {
+                        coroutineScope.launch { snackbarHostState.showSnackbar("Thanks! Review posted for $targetName") }
+                    }.addOnFailureListener { e ->
+                        Log.w("REVIEW", "Review failed for ${booking.id}", e)
+                        coroutineScope.launch { snackbarHostState.showSnackbar("Review failed: ${e.message}") }
+                    }
+                }
+                bookingToReview = null
             }
         )
     }
@@ -976,9 +1101,11 @@ fun SearchAndFilterSection(
 fun MarketplaceItemCard(
     item: RentalItem,
     onRentClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    onReportClick: (() -> Unit)? = null
 ) {
     val estimatedCo2 = CarbonCalculator.calculateAvoidedCo2(item.category)
+    val forSale = item.listingType == "sell"
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
@@ -1071,9 +1198,19 @@ fun MarketplaceItemCard(
                             fontSize = 17.sp,
                             color = Indigo600
                         )
-                        Text(" /day", fontSize = 12.sp, color = Slate500)
+                        Text(if (forSale) " (for sale)" else " /day", fontSize = 12.sp, color = Slate500)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onReportClick != null) {
+                            IconButton(onClick = onReportClick) {
+                                Icon(
+                                    Icons.Outlined.Flag,
+                                    contentDescription = "Report listing",
+                                    tint = Slate500,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         IconButton(onClick = onDeleteClick) {
                             Icon(
                                 Icons.Outlined.Delete,
@@ -1087,7 +1224,7 @@ fun MarketplaceItemCard(
                             colors = ButtonDefaults.buttonColors(containerColor = Indigo600),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
                         ) {
-                            Text("Rent Now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(if (forSale) "Request" else "Rent Now", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -1158,6 +1295,7 @@ fun RequestCard(
 fun BookingCard(
     booking: BookingRecord,
     isOwnerView: Boolean,
+    canReview: Boolean = false,
     onAction: (String) -> Unit
 ) {
     val (statusLabel, statusBg, statusFg) = when (booking.status) {
@@ -1250,6 +1388,8 @@ fun BookingCard(
                     listOf("return" to "Confirm return")
                 !isOwnerView && booking.status == BookingRepository.STATUS_REQUESTED ->
                     listOf("cancel" to "Cancel request")
+                booking.status == BookingRepository.STATUS_RETURNED && canReview ->   // FR4.1, both sides
+                    listOf("review" to "Leave review")
                 else -> emptyList()
             }
             if (actions.isNotEmpty()) {
@@ -1412,19 +1552,23 @@ fun BookingDialog(
 @Composable
 fun LendItemDialog(
     onDismiss: () -> Unit,
-    onPublish: (title: String, category: String, rate: Int, deposit: Int, pickup: String) -> Unit
+    onPublish: (title: String, category: String, rate: Int, deposit: Int, pickup: String, listingType: String) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Academic & Stationery") }
+    var listingType by remember { mutableStateOf("rent") }   // FR3.1: "rent" or "sell"
     var rateText by remember { mutableStateOf("") }
     var depositText by remember { mutableStateOf("") }
     var pickup by remember { mutableStateOf("FSKTM Foyer") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("List an Item for Rent", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        title = { Text("List an Item", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -1432,18 +1576,46 @@ fun LendItemDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    label = { Text("Category") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                // Rent or sell
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("rent" to "Rent out", "sell" to "Sell").forEach { (value, label) ->
+                        FilterChip(
+                            selected = listingType == value,
+                            onClick = { listingType = value },
+                            label = { Text(label, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Indigo600,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+
+                // Category must match the carbon factor table, so it is a fixed choice (no typing)
+                Text("Category", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MockData.categories.drop(1).forEach { option ->
+                        FilterChip(
+                            selected = category == option,
+                            onClick = { category = option },
+                            label = { Text(option, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Indigo600,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = rateText,
                         onValueChange = { rateText = it },
-                        label = { Text("RM / day") },
+                        label = { Text(if (listingType == "sell") "Price (RM)" else "RM / day") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -1472,7 +1644,7 @@ fun LendItemDialog(
                     val rate = rateText.toIntOrNull() ?: 0
                     val deposit = depositText.toIntOrNull() ?: 0
                     if (title.isNotBlank() && rate > 0) {
-                        onPublish(title.trim(), category, rate, deposit, pickup)
+                        onPublish(title.trim(), category, rate, deposit, pickup, listingType)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Indigo600)

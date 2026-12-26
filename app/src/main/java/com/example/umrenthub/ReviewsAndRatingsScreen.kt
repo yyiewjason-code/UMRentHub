@@ -17,8 +17,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 data class PeerReview(
-    val id: Long = System.currentTimeMillis(),
-    val bookingId: Long,
+    val id: String,          // Firestore document ID (bookingId_reviewerId)
+    val bookingId: String,   // Firestore booking ID
     val targetName: String,
     val reviewerName: String,
     val rating: Int,
