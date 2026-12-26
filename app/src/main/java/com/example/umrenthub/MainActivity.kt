@@ -88,6 +88,13 @@ class MainActivity : ComponentActivity() {
 fun UMRentHubApp() {
     // Real signed-in user from Firestore (falls back to mock data until it loads)
     var currentUser by remember { mutableStateOf(MockData.currentUser) }
+    var hiddenItemIds by remember { mutableStateOf(setOf<Long>()) }
+    var itemToReport by remember { mutableStateOf<RentalItem?>(null) }
+    var bookingToReview by remember { mutableStateOf<Booking?>(null) }
+    var reviews by remember { mutableStateOf(listOf<PeerReview>()) }
+    var selectedCollege by remember { mutableStateOf("All Colleges") }
+    var selectedListingMode by remember { mutableStateOf("All") }
+
 
     DisposableEffect(Unit) {
         val fbUser = FirebaseAuth.getInstance().currentUser
