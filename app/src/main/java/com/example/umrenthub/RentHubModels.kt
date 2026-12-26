@@ -1,5 +1,10 @@
 package com.example.umrenthub
 
+import com.google.android.gms.tasks.Task
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+
 data class UserProfile(
     val name: String,
     val matric: String,
@@ -17,7 +22,7 @@ data class OwnerInfo(
 )
 
 data class RentalItem(
-    val id: Long,
+    val id: String,                 // Firestore document ID
     val title: String,
     val category: String,
     val ratePerDay: Int,
@@ -26,7 +31,9 @@ data class RentalItem(
     val owner: OwnerInfo,
     val image: String,
     val available: Boolean = true,
-    val pickupSpots: List<String>
+    val pickupSpots: List<String>,
+    val ownerId: String = "",       // Firebase UID of the owner
+    val bookedDates: List<String> = emptyList()  // "2026-12-21", ... (FR3.2)
 )
 
 data class BorrowRequest(
@@ -40,15 +47,28 @@ data class BorrowRequest(
     val postedAgo: String
 )
 
-data class Booking(
-    val id: Long,
-    val item: RentalItem,
+/** One document from the Firestore "bookings" collection. */
+data class BookingRecord(
+    val id: String,
+    val itemId: String,
+    val itemTitle: String,
+    val itemCategory: String,
+    val itemImage: String,
+    val ownerId: String,
+    val ownerName: String,
+    val renterId: String,
+    val renterName: String,
+    val dates: List<String>,
+    val startDate: String,
+    val endDate: String,
     val days: Int,
     val totalCost: Int,
     val deposit: Int,
     val pickupSpot: String,
-    val status: String = "Pending Confirmation",
-    val date: String
+    val status: String,
+    val co2SavedKg: Double,
+    val greenPoints: Int,
+    val updatedAtMillis: Long
 )
 
 object MockData {
@@ -72,7 +92,7 @@ object MockData {
 
     val initialItems = listOf(
         RentalItem(
-            id = 1,
+            id = "1",
             title = "Formal Black Blazer (Men Slim Fit - Size L)",
             category = "Formal & Attire",
             ratePerDay = 12,
@@ -83,7 +103,7 @@ object MockData {
             pickupSpots = listOf("FBE Lobby", "KK10", "DTC (Dewan Tunku Canselor)")
         ),
         RentalItem(
-            id = 2,
+            id = "2",
             title = "Casio fx-570EX ClassWiz Calculator",
             category = "Academic & Stationery",
             ratePerDay = 5,
@@ -94,7 +114,7 @@ object MockData {
             pickupSpots = listOf("FSKTM Foyer", "KK12 Dataran", "Main Library")
         ),
         RentalItem(
-            id = 3,
+            id = "3",
             title = "Wireless Presenter Clicker with Red Laser",
             category = "Tech & Gadgets",
             ratePerDay = 4,
@@ -105,7 +125,7 @@ object MockData {
             pickupSpots = listOf("Science Library", "KK8 Courtyard")
         ),
         RentalItem(
-            id = 4,
+            id = "4",
             title = "Sony Alpha A6400 (Body + 16-50mm Lens Kit)",
             category = "Media & Creative",
             ratePerDay = 45,
@@ -116,7 +136,7 @@ object MockData {
             pickupSpots = listOf("FSKTM Cafe", "KK12")
         ),
         RentalItem(
-            id = 5,
+            id = "5",
             title = "Multi-Port USB-C Hub (HDMI 4K, 3x USB 3.0, PD)",
             category = "Tech & Gadgets",
             ratePerDay = 3,
@@ -127,7 +147,7 @@ object MockData {
             pickupSpots = listOf("FSKTM Block B", "KK12")
         ),
         RentalItem(
-            id = 6,
+            id = "6",
             title = "Heavy Duty 4-Person Camping Tent for SUKMUM",
             category = "Event & Outdoors",
             ratePerDay = 20,
@@ -214,5 +234,93 @@ object SecurityGuard {
             )
         }
         return authorized
+    }
+}
+
+/** Converts a Firestore "items" document into the RentalItem the Compose UI already uses. */
+fun DocumentSnapshot.toRentalItem(): RentalItem? {
+    val title = getString("title") ?: return null
+    return RentalItem(
+        id = id,
+        title = title,
+        category = getString("category").orEmpty(),
+        ratePerDay = getLong("ratePerDay")?.toInt() ?: 0,
+        deposit = getLong("deposit")?.toInt() ?: 0,
+        faculty = getString("faculty").orEmpty(),
+        owner = OwnerInfo(
+            name = getString("ownerName").orEmpty(),
+            matric = getString("ownerMatric").orEmpty(),
+            rating = getDouble("ownerRating") ?: 5.0,
+            reviews = getLong("ownerReviews")?.toInt() ?: 0
+        ),
+        image = getString("imageUrl").orEmpty(),
+        available = getString("status") == "available",
+        pickupSpots = (get("pickupSpots") as? List<*>)
+            ?.filterIsInstance<String>()
+            ?.ifEmpty { null } ?: listOf("FSKTM Foyer"),
+        ownerId = getString("ownerId").orEmpty(),
+        bookedDates = (get("bookedDates") as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+    )
+}
+
+/** Converts a Firestore "bookings" document into a BookingRecord. */
+fun DocumentSnapshot.toBookingRecord(): BookingRecord? {
+    val itemId = getString("itemId") ?: return null
+    return BookingRecord(
+        id = id,
+        itemId = itemId,
+        itemTitle = getString("itemTitle").orEmpty(),
+        itemCategory = getString("itemCategory").orEmpty(),
+        itemImage = getString("itemImage").orEmpty(),
+        ownerId = getString("ownerId").orEmpty(),
+        ownerName = getString("ownerName").orEmpty(),
+        renterId = getString("renterId").orEmpty(),
+        renterName = getString("renterName").orEmpty(),
+        dates = (get("dates") as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+        startDate = getString("startDate").orEmpty(),
+        endDate = getString("endDate").orEmpty(),
+        days = getLong("days")?.toInt() ?: 1,
+        totalCost = getLong("totalCost")?.toInt() ?: 0,
+        deposit = getLong("deposit")?.toInt() ?: 0,
+        pickupSpot = getString("pickupSpot").orEmpty(),
+        status = getString("status").orEmpty(),
+        co2SavedKg = getDouble("co2SavedKg") ?: 0.0,
+        greenPoints = getLong("greenPoints")?.toInt() ?: 0,
+        // A brand-new write has no server time yet -> treat it as newest
+        updatedAtMillis = getTimestamp("updatedAt")?.toDate()?.time ?: Long.MAX_VALUE
+    )
+}
+
+/**
+ * One-time pilot seeding: copies the 6 demo listings into Firestore.
+ * Fixed IDs ("demo-1" ... "demo-6") mean pressing it twice won't create duplicates.
+ */
+object DemoSeeder {
+    fun seed(): Task<Void> {
+        val db = FirebaseFirestore.getInstance()
+        val batch = db.batch()
+        MockData.initialItems.forEach { item ->
+            val ref = db.collection(ItemRepository.ITEMS).document("demo-${item.id}")
+            batch.set(ref, mapOf(
+                "title" to item.title,
+                "category" to item.category,
+                "description" to "",
+                "listingType" to "rent",
+                "ratePerDay" to item.ratePerDay,
+                "deposit" to item.deposit,
+                "ownerId" to "demo-${item.owner.matric}",
+                "ownerName" to item.owner.name,
+                "ownerMatric" to item.owner.matric,
+                "faculty" to item.faculty,
+                "pickupSpots" to item.pickupSpots,
+                "imageUrl" to item.image,
+                "status" to "available",
+                "bookedDates" to emptyList<String>(),
+                "ownerRating" to item.owner.rating,
+                "ownerReviews" to item.owner.reviews,
+                "createdAt" to FieldValue.serverTimestamp()
+            ))
+        }
+        return batch.commit() // all 6 written together, or none
     }
 }

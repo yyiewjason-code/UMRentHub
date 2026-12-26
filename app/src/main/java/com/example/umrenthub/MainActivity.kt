@@ -40,6 +40,9 @@ import android.content.Intent
 import androidx.compose.ui.platform.LocalContext
 import com.google.firebase.auth.FirebaseAuth
 import android.net.Uri
+import androidx.compose.foundation.verticalScroll
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 val Indigo600 = Color(0xFF4F46E5)
 val Indigo700 = Color(0xFF4338CA)
@@ -87,7 +90,7 @@ fun UMRentHubApp() {
     var currentUser by remember { mutableStateOf(MockData.currentUser) }
     var hiddenItemIds by remember { mutableStateOf(setOf<Long>()) }
     var itemToReport by remember { mutableStateOf<RentalItem?>(null) }
-    var bookingToReview by remember { mutableStateOf<Booking?>(null) }
+    var bookingToReview by remember { mutableStateOf<BookingRecord?>(null) }
     var reviews by remember { mutableStateOf(listOf<PeerReview>()) }
     var selectedCollege by remember { mutableStateOf("All Colleges") }
     var selectedListingMode by remember { mutableStateOf("All") }
@@ -114,15 +117,41 @@ fun UMRentHubApp() {
         }
         onDispose { registration?.remove() } // stop listening when the screen closes
     }
+
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
 
     // Navigation & Data States
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Browse, 1 = Requests, 2 = Bookings
-    var items by remember { mutableStateOf(MockData.initialItems) }
+    var items by remember { mutableStateOf(listOf<RentalItem>()) }
+    var feedLoaded by remember { mutableStateOf(false) }
     var requests by remember { mutableStateOf(MockData.initialRequests) }
-    var bookings by remember { mutableStateOf(listOf<Booking>()) }
+    var myRentals by remember { mutableStateOf(listOf<BookingRecord>()) }      // I am the renter
+    var ownerRequests by remember { mutableStateOf(listOf<BookingRecord>()) }  // requests for my items
+    var campusCo2 by remember { mutableStateOf(0.0) }
+
+    // M3: live bookings from Firestore (both roles) + M5 campus total
+    DisposableEffect(Unit) {
+        val uid = FirebaseAuth.getInstance().currentUser?.uid
+        val repo = BookingRepository()
+        val regs = if (uid == null) emptyList() else listOf(
+            repo.listenAsRenter(uid) { snap, error ->
+                if (error != null) { Log.e("FIRESTORE", "renter bookings failed", error); return@listenAsRenter }
+                myRentals = snap?.documents?.mapNotNull { it.toBookingRecord() }
+                    ?.sortedByDescending { it.updatedAtMillis } ?: emptyList()
+            },
+            repo.listenAsOwner(uid) { snap, error ->
+                if (error != null) { Log.e("FIRESTORE", "owner bookings failed", error); return@listenAsOwner }
+                ownerRequests = snap?.documents?.mapNotNull { it.toBookingRecord() }
+                    ?.sortedByDescending { it.updatedAtMillis } ?: emptyList()
+            },
+            repo.listenToCampusStats { doc, _ ->
+                campusCo2 = doc?.getDouble("totalCo2Kg") ?: 0.0
+            }
+        )
+        onDispose { regs.forEach { it.remove() } }
+    }
 
     // Filter States
     var searchQuery by remember { mutableStateOf("") }
@@ -136,11 +165,28 @@ fun UMRentHubApp() {
     var showBookingSuccessDialog by remember { mutableStateOf(false) }
     var isProfileMenuOpen by remember { mutableStateOf(false) }
 
-    // NFR1: Measure initial feed load latency
-    LaunchedEffect(Unit) {
+    // M3 + NFR1: live marketplace feed from Firestore, with a real load-time measurement
+    DisposableEffect(Unit) {
         val startTime = System.currentTimeMillis()
-        val elapsed = System.currentTimeMillis() - startTime
-        Log.d("NFR1_PERF", "Marketplace initial feed loaded (${items.size} items) in ${elapsed}ms")
+        var firstLoad = true
+        val registration = ItemRepository().listenToItems { snapshot, error ->
+            if (error != null) {
+                Log.e("FIRESTORE", "Failed to load items", error)
+                return@listenToItems
+            }
+            items = snapshot?.documents?.mapNotNull { it.toRentalItem() } ?: emptyList()
+            feedLoaded = true
+            if (firstLoad) {
+                firstLoad = false
+                val elapsed = System.currentTimeMillis() - startTime
+                Log.d(
+                    "NFR1_PERF",
+                    "Marketplace feed loaded from Firestore (${items.size} items) in ${elapsed}ms " +
+                            "(fromCache=${snapshot?.metadata?.isFromCache})"
+                )
+            }
+        }
+        onDispose { registration.remove() } // stop listening when the screen closes
     }
 
     // Filtered List with NFR1 Latency Measurement
@@ -152,19 +198,42 @@ fun UMRentHubApp() {
                         item.category.contains(searchQuery, ignoreCase = true)
                 val matchesCategory = selectedCategory == "All" || item.category == selectedCategory
                 val matchesFaculty = !filterFacultyOnly || item.faculty == currentUser.department
-                matchesSearch && matchesCategory && matchesFaculty
+                item.available && matchesSearch && matchesCategory && matchesFaculty
             }
         }
         Log.d("NFR1_PERF", "Search/Filter completed in ${filterTime}ms (Results: ${result.size})")
         result
     }
 
-    // M5: Calculate personal avoided CO2e and Green Points from bookings
-    val totalPersonalCo2 = remember(bookings) {
-        bookings.sumOf { CarbonCalculator.calculateAvoidedCo2(it.item.category) }
-    }
-    val totalGreenPoints = remember(totalPersonalCo2) {
-        CarbonCalculator.calculateGreenPoints(totalPersonalCo2)
+    // M5 FR5.1/5.2: personal impact = sum of MY rentals that were actually returned
+    val myReturned = myRentals.filter { it.status == BookingRepository.STATUS_RETURNED }
+    val totalPersonalCo2 = myReturned.sumOf { it.co2SavedKg }
+    val totalGreenPoints = myReturned.sumOf { it.greenPoints }
+
+    // Runs the owner/renter buttons on a booking card
+    fun handleBookingAction(booking: BookingRecord, action: String) {
+        val repo = BookingRepository()
+        fun fail(e: Exception) {
+            Log.w("BOOKING", "Action $action failed on ${booking.id}", e)
+            coroutineScope.launch { snackbarHostState.showSnackbar("Failed: ${e.message}") }
+        }
+        fun done(message: String) {
+            coroutineScope.launch { snackbarHostState.showSnackbar(message) }
+        }
+        when (action) {
+            "accept" -> repo.accept(booking.id)
+                .addOnSuccessListener { done("Request accepted") }.addOnFailureListener(::fail)
+            "reject" -> repo.reject(booking.id, booking.itemId, booking.dates)
+                .addOnSuccessListener { done("Request rejected, dates released") }.addOnFailureListener(::fail)
+            "handover" -> repo.markHandedOver(booking.id)
+                .addOnSuccessListener { done("Marked as handed over") }.addOnFailureListener(::fail)
+            "cancel" -> repo.cancel(booking.id, booking.itemId, booking.dates)
+                .addOnSuccessListener { done("Request cancelled") }.addOnFailureListener(::fail)
+            "return" -> repo.confirmReturn(booking.id)
+                .addOnSuccessListener { co2 ->
+                    done("Returned! ${String.format(Locale.US, "%.2f", co2)} kg CO2e avoided")
+                }.addOnFailureListener(::fail)
+        }
     }
 
     Scaffold(
@@ -335,6 +404,24 @@ fun UMRentHubApp() {
                                 onClick = { isProfileMenuOpen = false }
                             )
 
+                            // Pilot seeding: copies the 6 demo listings into Firestore (one-time, dev only)
+                            DropdownMenuItem(
+                                text = { Text("Seed demo listings (dev)", fontSize = 13.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                },
+                                onClick = {
+                                    isProfileMenuOpen = false
+                                    DemoSeeder.seed()
+                                        .addOnSuccessListener {
+                                            coroutineScope.launch { snackbarHostState.showSnackbar("6 demo listings added to Firestore") }
+                                        }
+                                        .addOnFailureListener { e ->
+                                            coroutineScope.launch { snackbarHostState.showSnackbar("Seeding failed: ${e.message}") }
+                                        }
+                                }
+                            )
+
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = Slate200)
 
                             DropdownMenuItem(
@@ -399,7 +486,7 @@ fun UMRentHubApp() {
                     selected = activeTab == 2,
                     onClick = { activeTab = 2 },
                     icon = { Icon(Icons.Outlined.Schedule, contentDescription = "Bookings") },
-                    label = { Text("Bookings (${bookings.size})", fontSize = 11.sp) }
+                    label = { Text("Bookings (${myRentals.size + ownerRequests.size})", fontSize = 11.sp) }
                 )
             }
         }
@@ -436,7 +523,7 @@ fun UMRentHubApp() {
                     if (filteredItems.isEmpty()) {
                         item {
                             EmptyStateCard(
-                                title = "No items match your search.",
+                                title = if (!feedLoaded) "Loading listings..." else "No items match your search.",
                                 subtitle = "Post a shoutout on the Wanted tab to ask peers!"
                             )
                         }
@@ -446,16 +533,21 @@ fun UMRentHubApp() {
                                 item = rentalItem,
                                 onRentClick = { selectedItemForBooking = rentalItem },
                                 onDeleteClick = {
-                                    if (SecurityGuard.canModifyListing(currentUser.matric, rentalItem.owner.matric)) {
-                                        items = items.filter { it.id != rentalItem.id }
-                                        coroutineScope.launch {
-                                            snackbarHostState.showSnackbar("Listing removed")
+                                    // NFR2: Firestore rules decide. Non-owners get PERMISSION_DENIED from the server.
+                                    ItemRepository().deleteItem(rentalItem.id)
+                                        .addOnSuccessListener {
+                                            coroutineScope.launch { snackbarHostState.showSnackbar("Listing removed") }
                                         }
-                                    } else {
-                                        coroutineScope.launch {
-                                            snackbarHostState.showSnackbar("Access Denied: You can only delete your own listings")
+                                        .addOnFailureListener { e ->
+                                            Log.w(
+                                                "NFR2_SECURITY",
+                                                "PERMISSION_DENIED: delete blocked on item ${rentalItem.id} (owner ${rentalItem.ownerId})",
+                                                e
+                                            )
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("Access denied: you can only delete your own listings")
+                                            }
                                         }
-                                    }
                                 }
                             )
                         }
@@ -521,7 +613,7 @@ fun UMRentHubApp() {
                     item {
                         ClimateImpactBanner(
                             personalCo2Kg = totalPersonalCo2,
-                            campusCo2Kg = 142.5 + totalPersonalCo2,
+                            campusCo2Kg = campusCo2,
                             greenPoints = totalGreenPoints
                         )
                     }
@@ -542,16 +634,38 @@ fun UMRentHubApp() {
                         }
                     }
 
-                    if (bookings.isEmpty()) {
+                    // Section 1: people asking to rent MY items (owner actions)
+                    if (ownerRequests.isNotEmpty()) {
+                        item {
+                            Text("Requests for my items", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Slate800)
+                        }
+                        items(ownerRequests, key = { "owner-" + it.id }) { booking ->
+                            BookingCard(
+                                booking = booking,
+                                isOwnerView = true,
+                                onAction = { action -> handleBookingAction(booking, action) }
+                            )
+                        }
+                    }
+
+                    // Section 2: things I am renting (renter actions)
+                    item {
+                        Text("My rentals", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Slate800)
+                    }
+                    if (myRentals.isEmpty()) {
                         item {
                             EmptyStateCard(
-                                title = "No active bookings yet.",
+                                title = "No rentals yet.",
                                 subtitle = "Browse the marketplace and rent an item to see it here."
                             )
                         }
                     } else {
-                        items(bookings, key = { it.id }) { booking ->
-                            BookingCard(booking = booking)
+                        items(myRentals, key = { "renter-" + it.id }) { booking ->
+                            BookingCard(
+                                booking = booking,
+                                isOwnerView = false,
+                                onAction = { action -> handleBookingAction(booking, action) }
+                            )
                         }
                     }
                 }
@@ -564,20 +678,20 @@ fun UMRentHubApp() {
         BookingDialog(
             item = item,
             onDismiss = { selectedItemForBooking = null },
-            onConfirm = { days, pickup ->
-                val dateStr = SimpleDateFormat("d MMM", Locale.getDefault()).format(Date())
-                val newBooking = Booking(
-                    id = System.currentTimeMillis(),
-                    item = item,
-                    days = days,
-                    totalCost = item.ratePerDay * days,
-                    deposit = item.deposit,
-                    pickupSpot = pickup,
-                    date = dateStr
-                )
-                bookings = listOf(newBooking) + bookings
-                selectedItemForBooking = null
-                showBookingSuccessDialog = true
+            onConfirm = { startDate, days, pickup ->
+                // FR3.2: transactional booking in Firestore (rejects overlapping dates)
+                val uid = FirebaseAuth.getInstance().currentUser?.uid
+                if (uid != null) {
+                    BookingRepository().requestBooking(item.id, uid, currentUser.name, startDate, days, pickup)
+                        .addOnSuccessListener {
+                            selectedItemForBooking = null
+                            showBookingSuccessDialog = true
+                        }
+                        .addOnFailureListener { e ->
+                            Log.w("BOOKING", "Booking rejected for ${item.id}", e)
+                            coroutineScope.launch { snackbarHostState.showSnackbar(e.message ?: "Booking failed") }
+                        }
+                }
             }
         )
     }
@@ -587,18 +701,26 @@ fun UMRentHubApp() {
         LendItemDialog(
             onDismiss = { isLendModalOpen = false },
             onPublish = { title, category, rate, deposit, pickup ->
-                val newItem = RentalItem(
-                    id = System.currentTimeMillis(),
-                    title = title,
-                    category = category,
-                    ratePerDay = rate,
-                    deposit = deposit,
-                    faculty = currentUser.department,
-                    owner = OwnerInfo(currentUser.name, currentUser.matric, 5.0, 1),
-                    image = "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=600&q=80",
-                    pickupSpots = listOf(pickup.ifBlank { "FSKTM Foyer" }, "KK12 Dataran")
-                )
-                items = listOf(newItem) + items
+                // M3: publish the listing to Firestore; the live feed shows it automatically
+                val uid = FirebaseAuth.getInstance().currentUser?.uid
+                if (uid != null) {
+                    ItemRepository().addItem(
+                        uid,
+                        currentUser.name,
+                        currentUser.matric,
+                        currentUser.department,
+                        title,
+                        category,
+                        rate,
+                        deposit,
+                        listOf(pickup.ifBlank { "FSKTM Foyer" }),
+                        "https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?auto=format&fit=crop&w=600&q=80"
+                    ).addOnSuccessListener {
+                        coroutineScope.launch { snackbarHostState.showSnackbar("Listing published") }
+                    }.addOnFailureListener { e ->
+                        coroutineScope.launch { snackbarHostState.showSnackbar("Could not publish: ${e.message}") }
+                    }
+                }
                 isLendModalOpen = false
                 activeTab = 0
             }
@@ -641,7 +763,7 @@ fun UMRentHubApp() {
             title = { Text("Request Sent to Lender!", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Your rental request was added to My Bookings. A notification was dispatched to their Siswa email for campus handoff.",
+                    "Your dates are reserved. The owner will see your request in their Bookings tab and can accept or reject it.",
                     fontSize = 13.sp
                 )
             },
@@ -1033,62 +1155,120 @@ fun RequestCard(
 }
 
 @Composable
-fun BookingCard(booking: Booking) {
-    val co2Saved = CarbonCalculator.calculateAvoidedCo2(booking.item.category)
-    val greenPts = CarbonCalculator.calculateGreenPoints(co2Saved)
+fun BookingCard(
+    booking: BookingRecord,
+    isOwnerView: Boolean,
+    onAction: (String) -> Unit
+) {
+    val (statusLabel, statusBg, statusFg) = when (booking.status) {
+        BookingRepository.STATUS_REQUESTED -> Triple("Requested", Color(0xFFFFFBEB), Color(0xFFB45309))
+        BookingRepository.STATUS_ACCEPTED -> Triple("Accepted", Indigo50, Indigo700)
+        BookingRepository.STATUS_HANDED_OVER -> Triple("With renter", Indigo50, Indigo700)
+        BookingRepository.STATUS_RETURNED -> Triple("Returned", Emerald50, Emerald700)
+        BookingRepository.STATUS_REJECTED -> Triple("Rejected", Slate100, Slate500)
+        BookingRepository.STATUS_CANCELLED -> Triple("Cancelled", Slate100, Slate500)
+        else -> Triple(booking.status, Slate100, Slate500)
+    }
+    val estimatedCo2 = CarbonCalculator.calculateAvoidedCo2(booking.itemCategory)
 
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White),
         border = androidx.compose.foundation.BorderStroke(1.dp, Slate200)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AsyncImage(
-                model = booking.item.image,
-                contentDescription = booking.item.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(12.dp))
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(booking.item.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Slate900)
-                Text(
-                    "📍 ${booking.pickupSpot} • ${booking.days} day(s) (${booking.date})",
-                    fontSize = 12.sp,
-                    color = Slate500
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = booking.itemImage,
+                    contentDescription = booking.itemTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Slate100)
                 )
-                Text(
-                    "Rental: RM ${booking.totalCost} (+ RM ${booking.deposit} deposit)",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Indigo600
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(color = Color(0xFFFFFBEB), shape = CircleShape) {
-                        Text(
-                            booking.status,
-                            color = Color(0xFFB45309),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    Surface(color = Emerald50, shape = CircleShape) {
-                        Text(
-                            "🌱 ${co2Saved}kg CO2e • +${greenPts} pts",
-                            color = Emerald700,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        booking.itemTitle,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = Slate900,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        if (isOwnerView) "Renter: ${booking.renterName}" else "Owner: ${booking.ownerName}",
+                        fontSize = 12.sp,
+                        color = Slate500
+                    )
+                    Text(
+                        "📅 ${booking.startDate} → ${booking.endDate} (${booking.days} day(s)) • 📍 ${booking.pickupSpot}",
+                        fontSize = 12.sp,
+                        color = Slate500
+                    )
+                    Text(
+                        "Rental: RM ${booking.totalCost} (+ RM ${booking.deposit} deposit)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Indigo600
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(color = statusBg, shape = CircleShape) {
+                    Text(
+                        statusLabel,
+                        color = statusFg,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Surface(color = Emerald50, shape = CircleShape) {
+                    Text(
+                        if (booking.status == BookingRepository.STATUS_RETURNED)
+                            "🌱 ${booking.co2SavedKg}kg CO2e saved • +${booking.greenPoints} pts"
+                        else
+                            "🌱 ~${estimatedCo2}kg CO2e on return",
+                        color = Emerald700,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Buttons depend on who is looking and what stage the booking is at
+            val actions: List<Pair<String, String>> = when {
+                isOwnerView && booking.status == BookingRepository.STATUS_REQUESTED ->
+                    listOf("accept" to "Accept", "reject" to "Reject")
+                isOwnerView && booking.status == BookingRepository.STATUS_ACCEPTED ->
+                    listOf("handover" to "Mark handed over")
+                isOwnerView && booking.status == BookingRepository.STATUS_HANDED_OVER ->
+                    listOf("return" to "Confirm return")
+                !isOwnerView && booking.status == BookingRepository.STATUS_REQUESTED ->
+                    listOf("cancel" to "Cancel request")
+                else -> emptyList()
+            }
+            if (actions.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    actions.forEach { (action, label) ->
+                        val secondary = action == "reject" || action == "cancel"
+                        if (secondary) {
+                            OutlinedButton(onClick = { onAction(action) }) {
+                                Text(label, fontSize = 12.sp, color = Color(0xFFDC2626))
+                            }
+                        } else {
+                            Button(
+                                onClick = { onAction(action) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Indigo600)
+                            ) {
+                                Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
@@ -1121,18 +1301,72 @@ fun EmptyStateCard(title: String, subtitle: String) {
 fun BookingDialog(
     item: RentalItem,
     onDismiss: () -> Unit,
-    onConfirm: (days: Int, pickupSpot: String) -> Unit
+    onConfirm: (startDate: String, days: Int, pickupSpot: String) -> Unit
 ) {
+    // FR3.2: choose a start date in the next 14 days; dates already booked are greyed out
+    val upcoming = remember { (1..14).map { LocalDate.now().plusDays(it.toLong()) } }
+    val chipFormat = remember { DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH) }
+    var startDate by remember { mutableStateOf<LocalDate?>(null) }
     var daysText by remember { mutableStateOf("1") }
     var selectedSpot by remember { mutableStateOf(item.pickupSpots.first()) }
     val days = (daysText.toIntOrNull() ?: 1).coerceIn(1, 14)
+
+    val chosenDates = startDate?.let { start -> (0 until days).map { start.plusDays(it.toLong()).toString() } }
+        ?: emptyList()
+    val clash = chosenDates.firstOrNull { it in item.bookedDates }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Confirm Rental Request", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 Text(item.title, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Indigo600)
+
+                Text("Start date:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    upcoming.forEach { date ->
+                        val taken = date.toString() in item.bookedDates
+                        FilterChip(
+                            selected = startDate == date,
+                            onClick = { startDate = date },
+                            enabled = !taken,
+                            label = {
+                                Text(
+                                    if (taken) "${date.format(chipFormat)} (booked)" else date.format(chipFormat),
+                                    fontSize = 11.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Indigo600,
+                                selectedLabelColor = Color.White
+                            )
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = daysText,
+                    onValueChange = { daysText = it },
+                    label = { Text("Duration (1-14 Days)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (clash != null) {
+                    Text(
+                        "Already booked on $clash. Choose another start date or fewer days.",
+                        fontSize = 12.sp,
+                        color = Color(0xFFDC2626)
+                    )
+                }
+
                 Text("Select Campus Pickup Spot:", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 item.pickupSpots.forEach { spot ->
                     Row(
@@ -1145,14 +1379,7 @@ fun BookingDialog(
                         Text(spot, fontSize = 13.sp)
                     }
                 }
-                OutlinedTextField(
-                    value = daysText,
-                    onValueChange = { daysText = it },
-                    label = { Text("Duration (1-14 Days)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+
                 Surface(color = Indigo50, shape = RoundedCornerShape(10.dp)) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text("Rental fee: RM ${item.ratePerDay * days}", fontSize = 12.sp)
@@ -1169,7 +1396,8 @@ fun BookingDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(days, selectedSpot) },
+                onClick = { startDate?.let { onConfirm(it.toString(), days, selectedSpot) } },
+                enabled = startDate != null && clash == null,
                 colors = ButtonDefaults.buttonColors(containerColor = Indigo600)
             ) {
                 Text("Send Request")
