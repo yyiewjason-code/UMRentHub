@@ -1,0 +1,183 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helpers ----------
+    // Signed in, email verified, and a UM student address (FR1.1 / NFR2)
+    function isUmStudent() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.matches('.*@siswa[.]um[.]edu[.]my$');
+    }
+
+    function isSelf(uid) {
+      return request.auth.uid == uid;
+    }
+
+    // True if this update only touches the listed fields
+    function onlyChanges(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function bookingData(bookingId) {
+      return get(/databases/$(database)/documents/bookings/$(bookingId)).data;
+    }
+
+    // True if the signed-in user is the renter or the owner of this booking
+    function isBookingParty(bookingId) {
+      return bookingData(bookingId).renterId == request.auth.uid
+          || bookingData(bookingId).ownerId == request.auth.uid;
+    }
+
+    // ---------- users (M1) ----------
+    match /users/{userId} {
+      allow read: if isUmStudent();
+      allow create, update: if isUmStudent() && isSelf(userId);
+      allow delete: if false;
+    }
+
+    // ---------- items (M3) ----------
+    match /items/{itemId} {
+      allow read: if isUmStudent();
+
+      allow create: if isUmStudent()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'available';
+
+      // Owner edits their listing (can't give it away).
+      // Anyone else may ONLY change bookedDates (booking / cancel),
+      // or hide it by reporting (FR4.3: status -> 'hidden', not their own item).
+      allow update: if isUmStudent() && (
+           (resource.data.ownerId == request.auth.uid
+              && request.resource.data.ownerId == resource.data.ownerId)
+        || onlyChanges(['bookedDates'])
+        || (onlyChanges(['status'])
+              && request.resource.data.status == 'hidden'
+              && resource.data.ownerId != request.auth.uid)
+      );
+
+      allow delete: if isUmStudent() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // ---------- bookings (M3 FR3.2, M5 FR5.1) ----------
+    match /bookings/{bookingId} {
+      allow read: if isUmStudent()
+        && (resource.data.renterId == request.auth.uid
+            || resource.data.ownerId == request.auth.uid);
+
+      allow create: if isUmStudent()
+        && request.resource.data.renterId == request.auth.uid
+        && request.resource.data.status == 'requested'
+        && request.resource.data.ownerId ==
+             get(/databases/$(database)/documents/items/$(request.resource.data.itemId)).data.ownerId;
+
+      // OWNER moves it forward; RENTER may only cancel while 'requested';
+      // EITHER of them may flag a dispute once it is returned (FR4.2).
+      allow update: if isUmStudent() && (
+           (onlyChanges(['status', 'updatedAt', 'co2SavedKg', 'greenPoints', 'returnedAt',
+                         'handoverPhotos', 'returnPhotos'])
+              && (
+                   (resource.data.ownerId == request.auth.uid
+                      && request.resource.data.status in ['accepted', 'rejected', 'handed_over', 'returned'])
+                || (resource.data.renterId == request.auth.uid
+                      && resource.data.status == 'requested'
+                      && request.resource.data.status == 'cancelled')
+              ))
+        || (onlyChanges(['disputeStatus', 'updatedAt'])
+              && request.resource.data.disputeStatus == 'open'
+              && resource.data.status == 'returned'
+              && (resource.data.ownerId == request.auth.uid
+                  || resource.data.renterId == request.auth.uid))
+      );
+
+      allow delete: if false;
+    }
+
+    // ---------- reviews (M4 FR4.1) ----------
+    match /reviews/{reviewId} {
+      allow read: if isUmStudent();
+
+      // Only after a RETURNED booking, only by one of its two people, about the OTHER person,
+      // rating 1-5, and only once per person (doc ID = bookingId_reviewerId, no updates).
+      allow create: if isUmStudent()
+        && request.resource.data.reviewerId == request.auth.uid
+        && reviewId == request.resource.data.bookingId + '_' + request.auth.uid
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && bookingData(request.resource.data.bookingId).status == 'returned'
+        && (
+             (bookingData(request.resource.data.bookingId).renterId == request.auth.uid
+                && bookingData(request.resource.data.bookingId).ownerId == request.resource.data.targetId)
+          || (bookingData(request.resource.data.bookingId).ownerId == request.auth.uid
+                && bookingData(request.resource.data.bookingId).renterId == request.resource.data.targetId)
+        );
+
+      allow update, delete: if false;
+    }
+
+    // ---------- reports (M4 FR4.3) ----------
+    match /reports/{reportId} {
+      // Students can file a report as themselves; only admins read them (Firebase console)
+      allow create: if isUmStudent()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.status == 'pending';
+      allow read, update, delete: if false;
+    }
+
+    // ---------- disputes (M4 FR4.2) ----------
+    match /disputes/{bookingId} {
+      // Only the two people in the booking can see the dispute
+      allow read: if isUmStudent()
+        && (resource.data.ownerId == request.auth.uid
+            || resource.data.renterId == request.auth.uid);
+
+      // One dispute per returned booking (doc ID = bookingId), raised by one of its two people,
+      // with the real owner/renter copied from the booking (can't be faked)
+      allow create: if isUmStudent()
+        && request.resource.data.raisedBy == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.bookingId == bookingId
+        && isBookingParty(bookingId)
+        && bookingData(bookingId).status == 'returned'
+        && request.resource.data.ownerId == bookingData(bookingId).ownerId
+        && request.resource.data.renterId == bookingData(bookingId).renterId;
+
+      allow update, delete: if false; // an admin resolves disputes in the Firebase console
+    }
+
+    // ---------- photos (FR3.3 handover/return, FR4.2 disputes, FR2.3 listing) ----------
+    match /photos/{photoId} {
+      // Upload as yourself, under ~900 KB. Booking photos only by the booking's renter/owner.
+      allow create: if isUmStudent()
+        && request.resource.data.uploaderId == request.auth.uid
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 900000
+        && (
+             request.resource.data.kind == 'listing'
+          || (request.resource.data.kind in ['handover', 'return']
+                && isBookingParty(request.resource.data.bookingId))
+        );
+
+      // Listing photos: any UM student. Booking photos: ONLY the renter and owner
+      // (NFR2 test: an uninvolved account cannot view dispute photos).
+      allow read: if isUmStudent() && (
+           resource.data.kind == 'listing'
+        || isBookingParty(resource.data.bookingId)
+      );
+
+      allow update, delete: if false; // evidence can't be changed afterwards
+    }
+
+    // ---------- campus climate stats (M5 FR5.2) ----------
+    match /stats/{docId} {
+      allow read: if isUmStudent();
+      allow create: if isUmStudent()
+        && request.resource.data.keys().hasOnly(['totalCo2Kg', 'totalReturns'])
+        && request.resource.data.totalReturns == 1;
+      allow update: if isUmStudent()
+        && onlyChanges(['totalCo2Kg', 'totalReturns'])
+        && request.resource.data.totalReturns == resource.data.totalReturns + 1;
+    }
+  }
+}

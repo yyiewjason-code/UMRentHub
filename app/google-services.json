@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "875905035239",
+    "project_id": "um-reloop",
+    "storage_bucket": "um-reloop.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:875905035239:android:2281a4a35e96f8bd85ab42",
+        "android_client_info": {
+          "package_name": "com.example.umrenthub"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCeSfcKKBy0sY5hETU8z2Be-iQs8bDZZMA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
